@@ -1,0 +1,851 @@
+// Swarm: a small CLAP instrument that shows what CLAP has and MIDI has not. One file, and nothing but CLAP's headers.
+//
+//  - Every note is a voice with an id. Pitch, Pan, Brightness and Level can be modulated for one voice alone.
+//  - Modulation is added to a parameter and leaves the parameter where it is.
+//  - A voice tells the host when it has stopped sounding, its release included (CLAP_EVENT_NOTE_END).
+//
+// Its window shows each voice as a spark: across is its pan, up its pitch, size its level, colour its brightness.
+#include <clap/clap.h>
+
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    constexpr int kVoices = 256;
+    constexpr double kTwoPi = 6.283185307179586;
+
+    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, kParams };
+    constexpr int kVoiceParams = 4; // the first four can be modulated, one voice at a time too
+
+    struct ParamSpec { const char* name; double min, max, def; const char* unit; };
+
+    // A parameter's id is its place here plus 1
+    constexpr ParamSpec kSpecs[kParams] = {
+        { "Pitch", -24.0, 24.0, 0.0, "st" }, { "Pan", -1.0, 1.0, 0.0, "" },        { "Brightness", 0.0, 1.0, 0.45, "" },
+        { "Level", 0.0, 1.0, 0.7, "" },      { "Attack", 0.001, 2.0, 0.005, "s" }, { "Release", 0.01, 8.0, 0.4, "s" } };
+
+    double normalised (int i, double v) { return (v - kSpecs[i].min) / (kSpecs[i].max - kSpecs[i].min); }
+
+    struct Voice
+    {
+        bool on = false, released = false, fresh = true;
+        int32_t id = -1;
+        int16_t port = 0, channel = 0, key = 60;
+        uint64_t age = 0;
+        double velocity = 1.0;
+        std::array<double, kVoiceParams> mod {};          // what the host adds for this voice alone
+        double volume = 1.0, panning = 0.0, tuning = 0.0; // its note expressions
+
+        double phase = 0.0, envelope = 0.0, low = 0.0, band = 0.0;
+        std::array<double, kVoiceParams> now {}; // the values in use, on their way to those asked for
+    };
+
+    // What the window shows of a voice. Written by the audio thread, read by the window's
+    struct Seen
+    {
+        std::atomic<float> size { 0.0f }, height { 0.5f };          // height: its pitch, the key included
+        std::array<std::atomic<float>, kVoiceParams> value {};      // where it is on each slider, 0 to 1
+    };
+
+    const wchar_t* const kClass = L"TDXCLAPSwarm";
+    constexpr int kWidth = 480, kHeight = 360, kField = 252; // at 96 dpi
+    int windowsOpen = 0;
+
+    HINSTANCE thisModule()
+    {
+        HMODULE m = nullptr;
+        GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR> (&thisModule), &m);
+        return m;
+    }
+}
+
+//==============================================================================
+class Swarm
+{
+public:
+    explicit Swarm (const clap_host_t* h) : host (h)
+    {
+        for (int i = 0; i < kParams; ++i)
+            values[i] = kSpecs[i].def;
+
+        ended.reserve (4 * kVoices);
+    }
+
+    ~Swarm() { closeGui(); }
+
+    const clap_plugin_t* start();
+
+    //==========================================================================
+    // Sound
+    void reset()
+    {
+        for (auto& v : voices) v.on = false;
+        for (auto& s : seen) s.size = 0.0f;
+        hostMod.fill (0.0);
+        ended.clear();
+    }
+
+    clap_process_status process (const clap_process_t* p)
+    {
+        sendGuiChanges (p->out_events);
+
+        const uint32_t events = p->in_events->size (p->in_events);
+        uint32_t at = 0, next = 0;
+
+        while (at < p->frames_count || next < events)
+        {
+            uint32_t until = p->frames_count;
+
+            // Every event of this sample first, then the sound up to the next one: a new voice starts with all it was given
+            for (; next < events; ++next)
+            {
+                const auto* e = p->in_events->get (p->in_events, next);
+
+                if (e->time > at && at < p->frames_count)
+                {
+                    until = std::min (e->time, p->frames_count);
+                    break;
+                }
+
+                handle (e);
+            }
+
+            if (p->audio_outputs_count > 0 && until > at)
+                render (p->audio_outputs[0].data32, at, until);
+
+            at = until;
+        }
+
+        sendEnded (p->out_events);
+        show();
+        return CLAP_PROCESS_CONTINUE;
+    }
+
+    void handle (const clap_event_header_t* e)
+    {
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
+            return;
+
+        switch (e->type)
+        {
+            case CLAP_EVENT_NOTE_ON:
+                startVoice (*reinterpret_cast<const clap_event_note_t*> (e));
+                break;
+
+            case CLAP_EVENT_NOTE_OFF:
+            case CLAP_EVENT_NOTE_CHOKE:
+            {
+                const auto& n = *reinterpret_cast<const clap_event_note_t*> (e);
+
+                for (auto& v : voices)
+                    if (matches (v, n.note_id, n.port_index, n.channel, n.key))
+                    {
+                        if (e->type == CLAP_EVENT_NOTE_CHOKE) endVoice (v, e->time);
+                        else                                  v.released = true;
+                    }
+
+                break;
+            }
+
+            case CLAP_EVENT_NOTE_EXPRESSION:
+            {
+                const auto& x = *reinterpret_cast<const clap_event_note_expression_t*> (e);
+
+                for (auto& v : voices)
+                    if (matches (v, x.note_id, x.port_index, x.channel, x.key))
+                    {
+                        if (x.expression_id == CLAP_NOTE_EXPRESSION_VOLUME)      v.volume = std::clamp (x.value, 0.0, 4.0);
+                        else if (x.expression_id == CLAP_NOTE_EXPRESSION_PAN)    v.panning = 2.0 * x.value - 1.0;
+                        else if (x.expression_id == CLAP_NOTE_EXPRESSION_TUNING) v.tuning = x.value;
+                    }
+
+                break;
+            }
+
+            case CLAP_EVENT_PARAM_VALUE:
+            {
+                const auto& x = *reinterpret_cast<const clap_event_param_value_t*> (e);
+                const int i = (int) x.param_id - 1;
+
+                if (i >= 0 && i < kParams && x.note_id < 0 && x.key < 0 && x.channel < 0)
+                    values[i] = std::clamp (x.value, kSpecs[i].min, kSpecs[i].max);
+
+                break;
+            }
+
+            case CLAP_EVENT_PARAM_MOD:
+            {
+                const auto& x = *reinterpret_cast<const clap_event_param_mod_t*> (e);
+                const int i = (int) x.param_id - 1;
+
+                if (i < 0 || i >= kVoiceParams)
+                    break;
+
+                if (x.note_id < 0 && x.key < 0 && x.channel < 0)
+                    hostMod[i] = x.amount;
+                else
+                    for (auto& v : voices)
+                        if (matches (v, x.note_id, x.port_index, x.channel, x.key))
+                            v.mod[i] = x.amount;
+
+                break;
+            }
+        }
+    }
+
+    // Events out have to be in the order of their time, and voices end in any order
+    void sendEnded (const clap_output_events_t* out)
+    {
+        std::sort (ended.begin(), ended.end(), [] (auto& a, auto& b) { return a.header.time < b.header.time; });
+        for (auto& e : ended) out->try_push (out, &e.header);
+        ended.clear();
+    }
+
+    //==========================================================================
+    // Parameters and state
+    double value (int i) const { return values[i]; }
+
+    void sendGuiChanges (const clap_output_events_t* out)
+    {
+        for (int i = 0; i < kParams; ++i)
+            if (changedByGui[i].exchange (false))
+            {
+                const clap_event_param_value_t e { { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_IS_LIVE },
+                                                   (clap_id) (i + 1), nullptr, -1, -1, -1, -1, values[i] };
+                out->try_push (out, &e.header);
+            }
+    }
+
+    struct Saved { char what[8]; uint32_t version, count; double values[kParams]; };
+
+    bool save (const clap_ostream_t* s) const
+    {
+        Saved d { "Swarm", 1, kParams, {} };
+        for (int i = 0; i < kParams; ++i) d.values[i] = values[i];
+
+        for (size_t at = 0; at < sizeof (d);)
+        {
+            const auto n = s->write (s, reinterpret_cast<const char*> (&d) + at, sizeof (d) - at);
+            if (n <= 0) return false;
+            at += (size_t) n;
+        }
+
+        return true;
+    }
+
+    bool load (const clap_istream_t* s)
+    {
+        Saved d {};
+
+        for (size_t at = 0; at < sizeof (d);)
+        {
+            const auto n = s->read (s, reinterpret_cast<char*> (&d) + at, sizeof (d) - at);
+            if (n <= 0) return false;
+            at += (size_t) n;
+        }
+
+        if (std::memcmp (d.what, "Swarm", 6) != 0 || d.version != 1 || d.count != kParams)
+            return false;
+
+        for (int i = 0; i < kParams; ++i)
+            if (std::isfinite (d.values[i])) values[i] = std::clamp (d.values[i], kSpecs[i].min, kSpecs[i].max);
+
+        return true;
+    }
+
+    //==========================================================================
+    // Window
+    bool openGui (HWND parent)
+    {
+        if (window != nullptr)
+            return false;
+
+        if (windowsOpen++ == 0)
+        {
+            WNDCLASSEXW c {};
+            c.cbSize = sizeof (c);
+            c.style = CS_DBLCLKS;
+            c.lpfnWndProc = procedure;
+            c.hInstance = thisModule();
+            c.hCursor = LoadCursorW (nullptr, IDC_ARROW);
+            c.lpszClassName = kClass;
+            RegisterClassExW (&c);
+        }
+
+        window = CreateWindowExW (0, kClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, (int) width, (int) height, parent, nullptr, thisModule(), this);
+
+        if (window == nullptr)
+        {
+            if (--windowsOpen == 0) UnregisterClassW (kClass, thisModule());
+            return false;
+        }
+
+        SetTimer (window, 1, 16, nullptr);
+        return true;
+    }
+
+    void closeGui()
+    {
+        if (window == nullptr)
+            return;
+
+        DestroyWindow (window);
+        window = nullptr;
+
+        if (--windowsOpen == 0)
+            UnregisterClassW (kClass, thisModule()); // it must not outlive this file's code
+    }
+
+    void resize (uint32_t w, uint32_t h)
+    {
+        width = w;
+        height = h;
+        if (window != nullptr) SetWindowPos (window, nullptr, 0, 0, (int) w, (int) h, SWP_NOMOVE | SWP_NOZORDER);
+    }
+
+    uint32_t width = kWidth, height = kHeight;
+    HWND window = nullptr;
+    const clap_host_t* host;
+    double rate = 48000.0;
+
+private:
+    static bool matches (const Voice& v, int32_t id, int16_t port, int16_t channel, int16_t key)
+    {
+        return v.on && (id < 0 || id == v.id) && (port < 0 || port == v.port) && (channel < 0 || channel == v.channel) && (key < 0 || key == v.key);
+    }
+
+    void startVoice (const clap_event_note_t& n)
+    {
+        // A free voice, or else the oldest of those let go, or else the oldest
+        auto* best = &voices[0];
+        auto rank = [] (const Voice& v) { return ! v.on ? 0 : v.released ? 1 : 2; };
+
+        for (auto& v : voices)
+            if (rank (v) < rank (*best) || (rank (v) == rank (*best) && v.age < best->age))
+                best = &v;
+
+        if (best->on)
+            endVoice (*best, n.header.time);
+
+        *best = Voice {};
+        best->on = true;
+        best->id = n.note_id;
+        best->port = n.port_index;
+        best->channel = n.channel;
+        best->key = n.key;
+        best->velocity = n.velocity;
+        best->age = ++ages;
+    }
+
+    void endVoice (Voice& v, uint32_t time)
+    {
+        v.on = false;
+        ended.push_back ({ { sizeof (clap_event_note_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_END, 0 }, v.id, v.port, v.channel, v.key, 0.0 });
+    }
+
+    // The parameter, what the host adds for everyone, and what it adds for this voice
+    double wanted (const Voice& v, int i) const
+    {
+        double x = values[i] + hostMod[i] + v.mod[i];
+        if (i == Pitch) return std::clamp (x + v.tuning, -120.0, 120.0); // further than the knob goes
+        if (i == Pan)   x += v.panning;
+        return std::clamp (x, kSpecs[i].min, kSpecs[i].max);
+    }
+
+    void render (float* const* out, uint32_t from, uint32_t to)
+    {
+        std::fill (out[0] + from, out[0] + to, 0.0f);
+        std::fill (out[1] + from, out[1] + to, 0.0f);
+
+        const double attack = 1.0 / (values[Attack] * rate);
+        const double release = std::pow (0.001, 1.0 / (values[Release] * rate)); // Release is the time to -60 dB
+        const double follow = 1.0 - std::exp (-1.0 / (0.004 * rate));
+        constexpr uint32_t step = 16; // samples from one pitch, filter and gain to the next
+
+        for (auto& v : voices)
+        {
+            if (! v.on)
+                continue;
+
+            std::array<double, kVoiceParams> goal;
+            for (int i = 0; i < kVoiceParams; ++i) goal[i] = wanted (v, i);
+
+            if (std::exchange (v.fresh, false))
+                v.now = goal; // what came with the note holds from its first sample
+
+            double increment = 0.0, f = 0.0, left = 0.0, right = 0.0;
+
+            for (uint32_t s = from; s < to; ++s)
+            {
+                for (int i = 0; i < kVoiceParams; ++i)
+                    v.now[i] += follow * (goal[i] - v.now[i]);
+
+                if ((s - from) % step == 0)
+                {
+                    const double hz = 440.0 * std::pow (2.0, (v.key - 69 + v.now[Pitch]) / 12.0);
+                    increment = std::min (0.45, hz / rate);
+                    const double cutoff = std::min (0.15 * rate, 80.0 * std::pow (2.0, v.now[Brightness] * 7.5));
+                    f = 2.0 * std::sin (0.5 * kTwoPi * cutoff / rate);
+                    const double gain = 0.2 * v.velocity * v.volume * v.now[Level] * v.now[Level];
+                    const double angle = 0.125 * kTwoPi * (v.now[Pan] + 1.0);
+                    left = gain * std::cos (angle);
+                    right = gain * std::sin (angle);
+                }
+
+                // A saw with its corner rounded off, through a low-pass filter
+                double x = 2.0 * v.phase - 1.0;
+                if (v.phase < increment)            { const double t = v.phase / increment; x -= t + t - t * t - 1.0; }
+                else if (v.phase > 1.0 - increment) { const double t = (v.phase - 1.0) / increment; x -= t * t + t + t + 1.0; }
+                v.phase += increment;
+                if (v.phase >= 1.0) v.phase -= 1.0;
+
+                v.low += f * v.band;
+                v.band += f * (x - v.low - 0.9 * v.band);
+
+                if (! v.released)
+                    v.envelope = std::min (1.0, v.envelope + attack);
+                else if ((v.envelope *= release) < 0.001)
+                {
+                    endVoice (v, s);
+                    break;
+                }
+
+                out[0][s] += (float) (v.low * v.envelope * left);
+                out[1][s] += (float) (v.low * v.envelope * right);
+            }
+        }
+    }
+
+    void show()
+    {
+        for (int n = 0; n < kVoices; ++n)
+        {
+            const auto& v = voices[n];
+            seen[n].size = v.on ? (float) (v.envelope * (0.35 + 0.65 * v.now[Level]) * std::sqrt (v.velocity)) : 0.0f;
+
+            if (! v.on)
+                continue;
+
+            seen[n].height = (float) ((v.key - 60 + v.now[Pitch]) / 60.0 + 0.5);
+
+            for (int i = 0; i < kVoiceParams; ++i)
+                seen[n].value[i] = (float) normalised (i, std::clamp (v.now[i], kSpecs[i].min, kSpecs[i].max));
+        }
+    }
+
+    //==========================================================================
+    double unit() const { return height / (double) kHeight; }
+
+    RECT track (int i) const
+    {
+        const double u = unit(), x = (i % 3) * 152.0 + 20.0, y = kField + 32.0 + (i / 3) * 46.0;
+        return { (LONG) (x * u), (LONG) (y * u), (LONG) ((x + 136.0) * u), (LONG) ((y + 6.0) * u) };
+    }
+
+    // Attack and Release are finer towards their short end
+    static double toSlider (int i, double v)
+    {
+        const double n = normalised (i, v);
+        return i >= kVoiceParams ? std::cbrt (n) : n;
+    }
+
+    static double fromSlider (int i, double n)
+    {
+        if (i >= kVoiceParams) n = n * n * n;
+        return kSpecs[i].min + n * (kSpecs[i].max - kSpecs[i].min);
+    }
+
+    void setFromGui (int i, double v)
+    {
+        values[i] = v;
+        changedByGui[i] = true;
+
+        if (const auto* p = static_cast<const clap_host_params_t*> (host->get_extension (host, CLAP_EXT_PARAMS)))
+            p->request_flush (host);
+    }
+
+    void paint (HDC screen)
+    {
+        const int w = (int) width, h = (int) height;
+        BITMAPINFO info {};
+        info.bmiHeader = { sizeof (BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
+        void* bits = nullptr;
+        const auto dc = CreateCompatibleDC (screen);
+        const auto bitmap = CreateDIBSection (screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+
+        if (bitmap == nullptr)
+        {
+            DeleteDC (dc);
+            return;
+        }
+
+        const auto oldBitmap = SelectObject (dc, bitmap);
+        auto* pixels = static_cast<uint32_t*> (bits);
+        const double u = unit();
+        const int field = std::min (h, (int) (kField * u));
+
+        std::fill (pixels, pixels + w * field, 0x0b0d14u);
+        std::fill (pixels + w * field, pixels + w * h, 0x151925u);
+
+        int sounding = 0;
+
+        for (auto& s : seen)
+        {
+            const float size = s.size;
+            if (size <= 0.0f) continue;
+            ++sounding;
+            spark (pixels, w, field, (0.04 + 0.92 * s.value[Pan]) * w, (0.96 - 0.92 * s.height) * field, (5.0 + 17.0 * size) * u, size, s.value[Brightness]);
+        }
+
+        auto box = [&] (double x0, double y0, double x1, double y1, uint32_t colour)
+        {
+            for (int y = std::max (0, (int) y0); y < std::min (h, (int) std::ceil (y1)); ++y)
+                for (int x = std::max (0, (int) x0); x < std::min (w, (int) std::ceil (x1)); ++x)
+                    pixels[y * w + x] = colour;
+        };
+
+        SetBkMode (dc, TRANSPARENT);
+        const auto font = CreateFontW (-(int) (12 * u), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        const auto oldFont = SelectObject (dc, font);
+        wchar_t text[64];
+
+        for (int i = 0; i < kParams; ++i)
+        {
+            const auto r = track (i);
+            const double x = r.left + toSlider (i, values[i]) * (r.right - r.left);
+            GdiFlush();
+            box (r.left, r.top, r.right, r.bottom, 0x2b3145);
+
+            // Where each voice is on this slider, while its knob stays put
+            for (auto& s : seen)
+                if (i < kVoiceParams && s.size > 0.0f)
+                {
+                    const double at = r.left + s.value[i] * (r.right - r.left);
+                    box (at - 0.5 * u, r.top - 3 * u, at + 0.5 * u, r.bottom + 3 * u, 0xffb454);
+                }
+
+            box (x - 3 * u, r.top - 5 * u, x + 3 * u, r.bottom + 5 * u, 0xe8ecf8);
+
+            RECT label { r.left, (LONG) (r.top - 23 * u), r.right, r.top };
+            SetTextColor (dc, RGB (150, 160, 185));
+            swprintf (text, 64, L"%hs", kSpecs[i].name);
+            DrawTextW (dc, text, -1, &label, DT_LEFT | DT_SINGLELINE);
+            swprintf (text, 64, i == Pitch ? L"%+.1f %hs" : i < kVoiceParams ? L"%.2f%hs" : L"%.3g %hs", (double) values[i], kSpecs[i].unit);
+            DrawTextW (dc, text, -1, &label, DT_RIGHT | DT_SINGLELINE);
+        }
+
+        RECT corner { (LONG) (12 * u), (LONG) (8 * u), w - (LONG) (12 * u), (LONG) (28 * u) };
+        SetTextColor (dc, RGB (110, 120, 150));
+        DrawTextW (dc, L"Swarm", -1, &corner, DT_LEFT | DT_SINGLELINE);
+        swprintf (text, 64, sounding == 1 ? L"%d voice" : L"%d voices", sounding);
+        DrawTextW (dc, text, -1, &corner, DT_RIGHT | DT_SINGLELINE);
+
+        BitBlt (screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+        SelectObject (dc, oldFont);
+        SelectObject (dc, oldBitmap);
+        DeleteObject (font);
+        DeleteObject (bitmap);
+        DeleteDC (dc);
+    }
+
+    static void spark (uint32_t* pixels, int w, int h, double cx, double cy, double radius, double strength, double bright)
+    {
+        const double red = 255.0 * (0.35 + 0.65 * bright), green = 255.0 * (0.3 + 0.4 * bright), blue = 255.0 * (1.0 - 0.65 * bright);
+
+        for (int y = std::max (0, (int) (cy - radius)); y < std::min (h, (int) (cy + radius) + 1); ++y)
+            for (int x = std::max (0, (int) (cx - radius)); x < std::min (w, (int) (cx + radius) + 1); ++x)
+            {
+                const double d = ((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (radius * radius);
+
+                if (d >= 1.0)
+                    continue;
+
+                const double glow = (1.0 - d) * (1.0 - d) * (1.0 - d) * strength;
+                auto& p = pixels[y * w + x];
+                const auto add = [&] (int shift, double c) { return (uint32_t) std::min (255.0, ((p >> shift) & 255) + glow * c) << shift; };
+                p = add (16, red) | add (8, green) | add (0, blue);
+            }
+    }
+
+    LRESULT message (UINT m, WPARAM wp, LPARAM lp)
+    {
+        const int x = GET_X_LPARAM (lp), y = GET_Y_LPARAM (lp);
+
+        auto drag = [&]
+        {
+            const auto r = track (dragged);
+            setFromGui (dragged, fromSlider (dragged, std::clamp ((x - r.left) / (double) (r.right - r.left), 0.0, 1.0)));
+        };
+
+        switch (m)
+        {
+            case WM_TIMER:
+                InvalidateRect (window, nullptr, FALSE);
+                return 0;
+
+            case WM_ERASEBKGND:
+                return 1;
+
+            case WM_PAINT:
+            {
+                PAINTSTRUCT ps;
+                paint (BeginPaint (window, &ps));
+                EndPaint (window, &ps);
+                return 0;
+            }
+
+            case WM_PRINTCLIENT:
+                paint (reinterpret_cast<HDC> (wp));
+                return 0;
+
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONDBLCLK:
+                for (int i = 0; i < kParams; ++i)
+                {
+                    auto r = track (i);
+                    InflateRect (&r, (int) (6 * unit()), (int) (12 * unit()));
+
+                    if (! PtInRect (&r, { x, y }))
+                        continue;
+
+                    if (m == WM_LBUTTONDBLCLK)
+                        setFromGui (i, kSpecs[i].def);
+                    else
+                    {
+                        SetCapture (window);
+                        dragged = i;
+                        drag();
+                    }
+                }
+                return 0;
+
+            case WM_MOUSEMOVE:
+                if (dragged >= 0) drag();
+                return 0;
+
+            case WM_LBUTTONUP:
+                ReleaseCapture();
+                return 0;
+
+            case WM_CAPTURECHANGED:
+                dragged = -1;
+                return 0;
+        }
+
+        return DefWindowProcW (window, m, wp, lp);
+    }
+
+    static LRESULT CALLBACK procedure (HWND h, UINT m, WPARAM w, LPARAM l)
+    {
+        if (m == WM_NCCREATE)
+        {
+            auto* s = static_cast<Swarm*> (reinterpret_cast<CREATESTRUCTW*> (l)->lpCreateParams);
+            s->window = h;
+            SetWindowLongPtrW (h, GWLP_USERDATA, reinterpret_cast<LONG_PTR> (s));
+        }
+
+        auto* s = reinterpret_cast<Swarm*> (GetWindowLongPtrW (h, GWLP_USERDATA));
+        return s != nullptr ? s->message (m, w, l) : DefWindowProcW (h, m, w, l);
+    }
+
+    clap_plugin_t plugin {};
+    std::array<std::atomic<double>, kParams> values {};
+    std::array<std::atomic<bool>, kParams> changedByGui {};
+    std::array<double, kVoiceParams> hostMod {};
+    std::array<Voice, kVoices> voices {};
+    std::array<Seen, kVoices> seen {};
+    std::vector<clap_event_note_t> ended;
+    uint64_t ages = 0;
+    int dragged = -1;
+};
+
+//==============================================================================
+// The C functions CLAP asks for
+namespace
+{
+    Swarm& of (const clap_plugin_t* p) { return *static_cast<Swarm*> (p->plugin_data); }
+
+    template <size_t size>
+    void copyText (char (&to)[size], const char* from) { std::snprintf (to, size, "%s", from); }
+
+    bool isOurWindow (const char* api, bool floating) { return ! floating && std::strcmp (api, CLAP_WINDOW_API_WIN32) == 0; }
+
+    const clap_plugin_audio_ports_t audioPorts {
+        [] (const clap_plugin_t*, bool isInput) -> uint32_t { return isInput ? 0 : 1; },
+        [] (const clap_plugin_t*, uint32_t index, bool isInput, clap_audio_port_info_t* info)
+        {
+            if (isInput || index != 0) return false;
+            *info = {};
+            info->id = 1;
+            copyText (info->name, "Out");
+            info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+            info->channel_count = 2;
+            info->port_type = CLAP_PORT_STEREO;
+            info->in_place_pair = CLAP_INVALID_ID;
+            return true;
+        } };
+
+    const clap_plugin_note_ports_t notePorts {
+        [] (const clap_plugin_t*, bool isInput) -> uint32_t { return isInput ? 1 : 0; },
+        [] (const clap_plugin_t*, uint32_t index, bool isInput, clap_note_port_info_t* info)
+        {
+            if (! isInput || index != 0) return false;
+            *info = {};
+            info->id = 1;
+            copyText (info->name, "Notes");
+            info->supported_dialects = info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+            return true;
+        } };
+
+    const clap_plugin_voice_info_t voiceInfo {
+        [] (const clap_plugin_t*, clap_voice_info_t* info)
+        {
+            *info = { kVoices, kVoices, CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES };
+            return true;
+        } };
+
+    const clap_plugin_params_t paramsExt {
+        [] (const clap_plugin_t*) -> uint32_t { return kParams; },
+        [] (const clap_plugin_t*, uint32_t i, clap_param_info_t* info)
+        {
+            if (i >= kParams) return false;
+            *info = {};
+            info->id = i + 1;
+            info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+            if (i < kVoiceParams)
+                info->flags |= CLAP_PARAM_IS_MODULATABLE | CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID | CLAP_PARAM_IS_MODULATABLE_PER_KEY
+                             | CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL | CLAP_PARAM_IS_MODULATABLE_PER_PORT;
+            copyText (info->name, kSpecs[i].name);
+            copyText (info->module, i < kVoiceParams ? "Voice" : "Envelope");
+            info->min_value = kSpecs[i].min;
+            info->max_value = kSpecs[i].max;
+            info->default_value = kSpecs[i].def;
+            return true;
+        },
+        [] (const clap_plugin_t* p, clap_id id, double* v)
+        {
+            if (id < 1 || id > kParams) return false;
+            *v = of (p).value ((int) id - 1);
+            return true;
+        },
+        [] (const clap_plugin_t*, clap_id id, double v, char* text, uint32_t size)
+        {
+            if (id < 1 || id > kParams) return false;
+            const auto* unit = kSpecs[id - 1].unit;
+            std::snprintf (text, size, *unit != 0 ? "%.3g %s" : "%.3g", v, unit);
+            return true;
+        },
+        [] (const clap_plugin_t*, clap_id id, const char* text, double* v)
+        {
+            char* end = nullptr;
+            *v = std::strtod (text, &end);
+            return id >= 1 && id <= kParams && end != text;
+        },
+        [] (const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t* out)
+        {
+            for (uint32_t i = 0; i < in->size (in); ++i) of (p).handle (in->get (in, i));
+            of (p).sendGuiChanges (out);
+            of (p).sendEnded (out);
+        } };
+
+    const clap_plugin_state_t stateExt {
+        [] (const clap_plugin_t* p, const clap_ostream_t* s) { return of (p).save (s); },
+        [] (const clap_plugin_t* p, const clap_istream_t* s) { return of (p).load (s); } };
+
+    const clap_plugin_gui_t guiExt {
+        [] (const clap_plugin_t*, const char* api, bool floating) { return isOurWindow (api, floating); },
+        [] (const clap_plugin_t*, const char** api, bool* floating) { *api = CLAP_WINDOW_API_WIN32; *floating = false; return true; },
+        [] (const clap_plugin_t*, const char* api, bool floating) { return isOurWindow (api, floating); },
+        [] (const clap_plugin_t* p) { of (p).closeGui(); },
+        [] (const clap_plugin_t* p, double scale)
+        {
+            auto& s = of (p);
+            s.resize ((uint32_t) std::lround (kWidth * scale), (uint32_t) std::lround (kHeight * scale));
+
+            if (s.window != nullptr) // on to another monitor: the host's window has to follow
+                if (const auto* g = static_cast<const clap_host_gui_t*> (s.host->get_extension (s.host, CLAP_EXT_GUI)))
+                    g->request_resize (s.host, s.width, s.height);
+
+            return true;
+        },
+        [] (const clap_plugin_t* p, uint32_t* w, uint32_t* h) { *w = of (p).width; *h = of (p).height; return true; },
+        [] (const clap_plugin_t*) { return true; },
+        [] (const clap_plugin_t*, clap_gui_resize_hints_t* hints) { *hints = { true, true, true, kWidth, kHeight }; return true; },
+        [] (const clap_plugin_t*, uint32_t* w, uint32_t* h)
+        {
+            *h = std::clamp<uint32_t> (*h, kHeight / 2, kHeight * 4);
+            *w = *h * kWidth / kHeight;
+            return true;
+        },
+        [] (const clap_plugin_t* p, uint32_t w, uint32_t h) { of (p).resize (w, h); return true; },
+        [] (const clap_plugin_t* p, const clap_window_t* w) { return of (p).openGui (static_cast<HWND> (w->win32)); },
+        [] (const clap_plugin_t*, const clap_window_t*) { return false; },
+        [] (const clap_plugin_t*, const char*) {},
+        [] (const clap_plugin_t* p) { ShowWindow (of (p).window, SW_SHOW); return true; },
+        [] (const clap_plugin_t* p) { ShowWindow (of (p).window, SW_HIDE); return true; } };
+
+    const void* CLAP_ABI extension (const clap_plugin_t*, const char* id)
+    {
+        if (std::strcmp (id, CLAP_EXT_AUDIO_PORTS) == 0) return &audioPorts;
+        if (std::strcmp (id, CLAP_EXT_NOTE_PORTS) == 0)  return &notePorts;
+        if (std::strcmp (id, CLAP_EXT_VOICE_INFO) == 0)  return &voiceInfo;
+        if (std::strcmp (id, CLAP_EXT_PARAMS) == 0)      return &paramsExt;
+        if (std::strcmp (id, CLAP_EXT_STATE) == 0)       return &stateExt;
+        if (std::strcmp (id, CLAP_EXT_GUI) == 0)         return &guiExt;
+        return nullptr;
+    }
+
+    const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
+
+    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.1.0",
+                                                "A voice for every particle: the example instrument of TDXCLAP", features };
+
+    const clap_plugin_factory_t factory {
+        [] (const clap_plugin_factory_t*) -> uint32_t { return 1; },
+        [] (const clap_plugin_factory_t*, uint32_t i) -> const clap_plugin_descriptor_t* { return i == 0 ? &descriptor : nullptr; },
+        [] (const clap_plugin_factory_t*, const clap_host_t* host, const char* id) -> const clap_plugin_t*
+        {
+            if (! clap_version_is_compatible (host->clap_version) || std::strcmp (id, descriptor.id) != 0) return nullptr;
+            return (new Swarm (host))->start();
+        } };
+}
+
+const clap_plugin_t* Swarm::start()
+{
+    plugin.desc = &descriptor;
+    plugin.plugin_data = this;
+    plugin.init = [] (const clap_plugin_t*) { return true; };
+    plugin.destroy = [] (const clap_plugin_t* p) { delete &of (p); };
+    plugin.activate = [] (const clap_plugin_t* p, double sampleRate, uint32_t, uint32_t)
+    {
+        of (p).rate = sampleRate;
+        of (p).reset();
+        return true;
+    };
+    plugin.deactivate = [] (const clap_plugin_t*) {};
+    plugin.start_processing = [] (const clap_plugin_t*) { return true; };
+    plugin.stop_processing = [] (const clap_plugin_t*) {};
+    plugin.reset = [] (const clap_plugin_t* p) { of (p).reset(); };
+    plugin.process = [] (const clap_plugin_t* p, const clap_process_t* data) { return of (p).process (data); };
+    plugin.get_extension = extension;
+    plugin.on_main_thread = [] (const clap_plugin_t*) {};
+    return &plugin;
+}
+
+extern "C" CLAP_EXPORT const clap_plugin_entry_t clap_entry {
+    CLAP_VERSION,
+    [] (const char*) { return true; },
+    [] {},
+    [] (const char* id) -> const void* { return std::strcmp (id, CLAP_PLUGIN_FACTORY_ID) == 0 ? &factory : nullptr; } };

@@ -1,0 +1,415 @@
+// Checks ClapHost with the example instrument, outside TouchDesigner: ClapHostCheck [Swarm.clap]
+#include "ClapHost.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+
+namespace
+{
+    int failures = 0;
+
+    void check (bool ok, const char* what, double value = NAN)
+    {
+        std::printf ("%s  %s", ok ? "ok  " : "FAIL", what);
+        if (! std::isnan (value)) std::printf ("  (%g)", value);
+        std::printf ("\n");
+        failures += ok ? 0 : 1;
+    }
+
+    // As TouchDesigner does between frames: a plugin's timers and messages come this way
+    void pump()
+    {
+        for (MSG m; PeekMessageW (&m, nullptr, 0, 0, PM_REMOVE);)
+        {
+            TranslateMessage (&m);
+            DispatchMessageW (&m);
+        }
+    }
+
+    // 60 fps at 48 kHz: 800 samples a cook, so blocks of 512 and 288
+    std::vector<float> run (ClapHost& host, int cooks, int slice = 800)
+    {
+        std::vector<float> all;
+
+        for (int i = 0; i < cooks; ++i)
+        {
+            pump();
+            host.idle();
+            std::vector<float> l ((size_t) slice), r ((size_t) slice);
+            float* out[] = { l.data(), r.data() };
+            host.process (nullptr, 0, out, 2, (uint32_t) slice);
+            all.insert (all.end(), l.begin(), l.end());
+        }
+
+        return all;
+    }
+
+    float peakOf (const std::vector<float>& x)
+    {
+        float p = 0.0f;
+        for (float v : x) p = std::max (p, std::abs (v));
+        return p;
+    }
+
+    // The loudest frequency between 60 Hz and 2 kHz, in steps of a tenth of a semitone
+    double strongest (const std::vector<float>& x)
+    {
+        double best = 0.0, bestHz = 0.0;
+
+        for (double f = 60.0; f < 2000.0; f *= std::pow (2.0, 1.0 / 120.0))
+        {
+            double re = 0.0, im = 0.0;
+
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const double w = 0.5 - 0.5 * std::cos (6.283185307179586 * (double) i / (double) x.size());
+                re += w * x[i] * std::cos (6.283185307179586 * f * (double) i / 48000.0);
+                im += w * x[i] * std::sin (6.283185307179586 * f * (double) i / 48000.0);
+            }
+
+            if (re * re + im * im > best) { best = re * re + im * im; bestHz = f; }
+        }
+
+        return bestHz;
+    }
+
+    int firstSound (const std::vector<float>& x)
+    {
+        for (size_t i = 0; i < x.size(); ++i)
+            if (std::abs (x[i]) > 1.0e-6f) return (int) i;
+        return -1;
+    }
+
+    double value (const ClapHost& host, const char* name)
+    {
+        for (auto& p : host.params())
+            if (p.name == name) return p.value;
+        return NAN;
+    }
+
+    void set (ClapHost& host, const char* name, double v)
+    {
+        for (auto& p : host.params())
+            if (p.name == name) { host.setParam (p.id, v, 0); return; }
+        check (false, name);
+    }
+
+    clap_id idOf (const ClapHost& host, const char* name)
+    {
+        for (auto& p : host.params())
+            if (p.name == name) return p.id;
+        return CLAP_INVALID_ID;
+    }
+
+    // How loud one frequency is, against the others
+    double loudness (const std::vector<float>& x, double hz)
+    {
+        double re = 0.0, im = 0.0;
+
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double w = 0.5 - 0.5 * std::cos (6.283185307179586 * (double) i / (double) x.size());
+            re += w * x[i] * std::cos (6.283185307179586 * hz * (double) i / 48000.0);
+            im += w * x[i] * std::sin (6.283185307179586 * hz * (double) i / 48000.0);
+        }
+
+        return 2.0 * std::sqrt (re * re + im * im) / (double) x.size();
+    }
+
+    // What CLAP is here for: modulation for one voice, knobs that stay put, and the end of a voice
+    void checkVoices (const std::wstring& path)
+    {
+        std::string error;
+        ClapHost host;
+        host.load (path, 0, true, 48000.0, error);
+        const auto pitch = idOf (host, "Pitch");
+
+        // Two notes of the same key: only their ids tell them apart
+        const auto one = host.noteOn (60, 0.8, 0, 0), two = host.noteOn (60, 0.8, 0, 0);
+        host.paramMod (pitch, 7.0, two, 0);
+        run (host, 10);
+        auto x = run (host, 60);
+        const double c = 261.63, g = 392.0;
+        check (loudness (x, c) > 0.01 && loudness (x, g) > 0.01, "of two notes on one key, only the one modulated moves", loudness (x, g) / loudness (x, c));
+        check (value (host, "Pitch") == 0.0, "the parameter itself stays where it is");
+
+        host.paramMod (pitch, 0.0, two, 0);
+        run (host, 10);
+        x = run (host, 60);
+        check (loudness (x, g) < 0.001, "taking the modulation away gives the sound back", loudness (x, g));
+
+        host.paramMod (pitch, 12.0, -1, 0);
+        run (host, 10);
+        x = run (host, 60);
+        check (loudness (x, c) < 0.001 && value (host, "Pitch") == 0.0, "without a note it is for all of them", loudness (x, c));
+        host.paramMod (pitch, 0.0, -1, 0);
+
+        // The end of a note: after its release, at the sample it happened
+        set (host, "Release", 0.5);
+        run (host, 2);
+        check (host.takeNoteEnds().empty() && host.notesSounding() == 2, "no note has ended while they are held");
+        host.noteOff (one, 100);
+        int64_t at = 0, endedAt = -1;
+
+        for (int i = 0; i < 60; ++i, at += 800)
+        {
+            run (host, 1);
+            for (auto& n : host.takeNoteEnds()) { endedAt = n.id == one && n.key == 60 ? at + n.offset : -2; }
+
+            if (i == 10)
+                check (host.paramMod (pitch, 3.0, one, 0), "a note can be steered while it fades");
+        }
+
+        std::printf ("      let go at 100, ended at %lld\n", (long long) endedAt);
+        check (std::abs (endedAt - 24100) < 100, "a note ends when its release of 0.5 s is over", (double) endedAt);
+        check (! host.paramMod (pitch, 3.0, one, 0) && ! host.noteOff (one, 0) && host.notesSounding() == 1, "and then it is gone, and the other is not");
+        host.noteOff (two, 0);
+        run (host, 60);
+        host.takeNoteEnds();
+
+        // Two hundred voices, each with a pitch of its own, some let go every cook
+        std::vector<int32_t> ids;
+        for (int i = 0; i < 200; ++i)
+        {
+            ids.push_back (host.noteOn (60, 0.1, 0, i * 4));
+            host.paramMod (pitch, (i - 100) * 0.2, ids.back(), i * 4);
+        }
+
+        LARGE_INTEGER t0, t1, frequency;
+        run (host, 5);
+        QueryPerformanceCounter (&t0);
+        for (int cook = 0; cook < 60; ++cook)
+        {
+            for (int i = 0; i < 200; ++i) host.paramMod (pitch, (i - 100) * 0.2 + 0.2 * std::sin (cook * 0.3 + i), ids[(size_t) i], 0);
+            run (host, 1);
+        }
+        QueryPerformanceCounter (&t1);
+        QueryPerformanceFrequency (&frequency);
+        std::printf ("      200 voices, each modulated every cook: %.2f ms a cook\n", 1000.0 * (double) (t1.QuadPart - t0.QuadPart) / (double) frequency.QuadPart / 60.0);
+        check (host.notesSounding() == 200, "200 voices sound at once", host.notesSounding());
+
+        for (int i = 0; i < 200; ++i) host.noteOff (ids[(size_t) i], i * 37);
+
+        std::vector<int32_t> over;
+        int64_t last = -1;
+        bool inOrder = true;
+        at = 0;
+
+        for (int i = 0; i < 80; ++i, at += 800)
+        {
+            run (host, 1);
+            for (auto& n : host.takeNoteEnds()) { over.push_back (n.id); inOrder &= at + n.offset >= last; last = at + n.offset; }
+        }
+
+        std::sort (over.begin(), over.end());
+        check (over == ids && host.notesSounding() == 0, "each of them ends, once", (double) over.size());
+        check (inOrder, "in the order they ended");
+
+        // More notes than voices: those that give way have ended
+        for (int i = 0; i < 300; ++i) host.noteOn (40 + i % 40, 0.1, 0, 0);
+        run (host, 2);
+        check (host.takeNoteEnds().size() == 44 && host.notesSounding() == 256, "notes that lose their voice to others have ended", host.notesSounding());
+        host.unload();
+        check (host.takeNoteEnds().size() == 256, "and so have those of a plugin that is unloaded");
+    }
+
+    int childSize (HWND w, int& width, int& height)
+    {
+        RECT r {};
+        int n = 0;
+        for (auto c = GetWindow (w, GW_CHILD); c != nullptr; c = GetWindow (c, GW_HWNDNEXT)) { GetClientRect (c, &r); ++n; }
+        width = r.right;
+        height = r.bottom;
+        return n;
+    }
+
+    // The window as it is drawn, as a .bmp
+    void picture (HWND w, const wchar_t* file)
+    {
+        RECT r {};
+        GetClientRect (w, &r);
+        const auto screen = GetDC (nullptr);
+        const auto dc = CreateCompatibleDC (screen);
+        BITMAPINFO info {};
+        info.bmiHeader = { sizeof (BITMAPINFOHEADER), r.right, -r.bottom, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
+        void* pixels = nullptr;
+        const auto bitmap = CreateDIBSection (dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        SelectObject (dc, bitmap);
+        PrintWindow (w, dc, PW_CLIENTONLY | 2 /* PW_RENDERFULLCONTENT */);
+        const DWORD size = (DWORD) (r.right * r.bottom * 4);
+        BITMAPFILEHEADER head { 0x4d42, 54 + size, 0, 0, 54 };
+        info.bmiHeader.biHeight = -r.bottom;
+
+        if (FILE* f = _wfopen (file, L"wb"))
+        {
+            fwrite (&head, 14, 1, f);
+            fwrite (&info.bmiHeader, 40, 1, f);
+            fwrite (pixels, size, 1, f);
+            fclose (f);
+        }
+
+        DeleteDC (dc);
+        DeleteObject (bitmap);
+        ReleaseDC (nullptr, screen);
+    }
+
+    void checkWindow (ClapHost& host)
+    {
+        auto rest = [&] { for (int i = 0; i < 40; ++i) { run (host, 1); Sleep (16); } };
+        auto fits = [&] (int& w, int& h)
+        {
+            RECT r {};
+            GetClientRect ((HWND) host.windowHandle(), &r);
+            return childSize ((HWND) host.windowHandle(), w, h) == 1 && w > 0 && w == r.right && h == r.bottom;
+        };
+        std::string error;
+        int w = 0, h = 0, w2 = 0, h2 = 0;
+
+        check (host.windowHandle() == nullptr && host.openWindow (nullptr, error) && host.windowHandle() != nullptr, "the plugin's window opens");
+        rest();
+        check (fits (w, h), "the plugin fills it");
+        std::printf ("      %d by %d at %u dpi\n", w, h, GetDpiForWindow ((HWND) host.windowHandle()));
+        picture ((HWND) host.windowHandle(), L"window.bmp");
+
+        host.noteOn (60, 0.8, 0, 0);
+        check (peakOf (run (host, 60)) > 0.01f, "a note sounds with it open");
+
+        const auto window = (HWND) host.windowHandle();
+        RECT r {};
+        GetWindowRect (window, &r);
+        const auto moved = r;
+        r.right -= 300;
+        SendMessageW (window, WM_SIZING, WMSZ_RIGHT, (LPARAM) &r);
+        SetWindowPos (window, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+        rest();
+        const bool fitting = fits (w2, h2);
+        check (fitting && w2 < w && std::abs ((double) w2 / h2 - (double) w / h) < 0.02, "dragging its side makes it smaller, in shape", w2);
+        picture (window, L"window-small.bmp");
+
+        PostMessageW (window, WM_CLOSE, 0, 0);
+        rest();
+        check (host.windowHandle() == nullptr && ! IsWindow (window), "its close button closes it");
+        check (host.openWindow (nullptr, error), "and it opens again");
+        rest();
+        RECT again {};
+        GetWindowRect ((HWND) host.windowHandle(), &again);
+        check (again.left == moved.left && again.top == moved.top, "where it was");
+    }
+
+    int copiesLeft()
+    {
+        int n = 0;
+        std::error_code ec;
+        const auto mine = L"-" + std::to_wstring (GetCurrentProcessId()) + L"-";
+        for (auto& f : std::filesystem::directory_iterator (std::filesystem::temp_directory_path() / L"ClapCHOP", ec))
+            n += f.path().filename().wstring().find (mine) != std::wstring::npos;
+        return n;
+    }
+}
+
+int wmain (int argc, wchar_t** argv)
+{
+    wchar_t self[MAX_PATH] {};
+    GetModuleFileNameW (nullptr, self, MAX_PATH);
+    const std::wstring path = argc > 1 ? argv[1] : (std::filesystem::path (self).parent_path() / L"Swarm.clap").wstring();
+    std::string error;
+    ClapHost host;
+
+    check (! host.load (L"C:\\no such.clap", 0, true, 48000.0, error) && ! error.empty(), "a missing file is an error, not a crash");
+    check (! host.load (path, 99, true, 48000.0, error) && ! host.isLoaded(), "so is a plugin number the file does not have");
+    error.clear();
+    check (host.load (path, 0, true, 48000.0, error), "loads");
+
+    if (! host.isLoaded())
+        return std::printf ("%s\n", error.c_str()), 1;
+
+    std::printf ("      %s %s, %s: %u in, %u out, latency %u, %d parameters\n", host.name().c_str(), host.version().c_str(), host.id().c_str(),
+                 host.numInputs(), host.numOutputs(), host.latency(), (int) host.params().size());
+
+    check (peakOf (run (host, 30)) < 1.0e-6f, "silent before a note");
+
+    const auto note = host.noteOn (60, 0.8, 0, 0);
+    check (peakOf (run (host, 60)) > 0.01f, "a note sounds");
+    check (host.noteOff (note, 0) && ! host.noteOff (note, 0), "a note ends once");
+    run (host, 240);
+    const auto after = run (host, 30);
+    check (peakOf (after) < 1.0e-4f, "and goes quiet", peakOf (after));
+
+    // Where a note lands: the same note 0 and 1000 samples in, from the same start
+    int onset[2] {};
+    for (int i = 0; i < 2; ++i)
+    {
+        ClapHost fresh;
+        fresh.load (path, 0, true, 48000.0, error);
+        run (fresh, 10);
+        fresh.noteOn (60, 0.8, 0, i * 1000);
+        onset[i] = firstSound (run (fresh, 30));
+    }
+    std::printf ("      first sound at %d and %d\n", onset[0], onset[1]);
+    check (onset[0] >= 0 && std::abs (onset[1] - onset[0] - 1000) <= 2, "a delay is kept to the sample, across blocks", onset[1] - onset[0]);
+
+    // State
+    set (host, "Brightness", 0.8);
+    run (host, 5);
+    check (value (host, "Brightness") == 0.8, "a parameter is set");
+    std::vector<char> state;
+    const bool saved = host.saveState (state);
+    check (saved && ! state.empty(), "state is saved", (double) state.size());
+    check (host.load (path, 0, true, 48000.0, error) && value (host, "Brightness") != 0.8, "loaded again, it is new");
+    check (host.loadState (state) && value (host, "Brightness") == 0.8, "and has its state back");
+
+    // A note's own tuning, by the strongest partial's frequency
+    double hz[2] {};
+    for (int i = 0; i < 2; ++i)
+    {
+        ClapHost fresh;
+        fresh.load (path, 0, true, 48000.0, error);
+        fresh.loadState (state);
+        run (fresh, 10);
+        const auto id = fresh.noteOn (60, 0.8, 0, 0);
+        fresh.noteExpression (id, CLAP_NOTE_EXPRESSION_TUNING, i * 7.0, 0);
+        hz[i] = strongest (run (fresh, 90));
+    }
+    const double semitones = 12.0 * std::log2 (hz[1] / hz[0]);
+    std::printf ("      strongest at %.1f and %.1f Hz\n", hz[0], hz[1]);
+    check (std::abs (semitones - 7.0) < 0.2, "a tuning of 7 raises the note by 7 semitones", semitones);
+
+    // Two at once
+    {
+        ClapHost second;
+        check (second.load (path, 0, true, 48000.0, error) && value (second, "Brightness") != 0.8, "a second one has settings of its own");
+        second.noteOn (60, 0.8, 0, 0);
+        check (peakOf (run (second, 60)) > 0.01f && peakOf (run (host, 5)) < 1.0e-4f, "and only it plays its note");
+    }
+
+    checkVoices (path);
+    checkWindow (host);
+
+    check (host.setSampleRate (44100.0, error), "runs at another sample rate");
+    host.noteOn (60, 0.8, 0, 0);
+    check (peakOf (run (host, 60, 735)) > 0.01f, "and sounds there");
+
+    check (copiesLeft() == 1, "two instances share one copy of the file", copiesLeft());
+    host.unload();
+    pump();
+    check (copiesLeft() == 0, "unloading frees the file and deletes the copy", copiesLeft());
+
+    for (int i = 0; i < 10; ++i)
+    {
+        host.load (path, 0, true, 48000.0, error);
+        host.noteOn (60, 0.8, 0, 0);
+        std::string ignored;
+        host.openWindow (nullptr, ignored);
+        run (host, 10);
+    }
+    check (host.isLoaded() && peakOf (run (host, 30)) > 0.01f, "ten reloads while sounding with the window open, and it still plays");
+    host.unload();
+    check (copiesLeft() == 0, "with nothing left behind", copiesLeft());
+
+    std::printf (failures == 0 ? "ALL CHECKS PASSED\n" : "%d FAILED\n", failures);
+    return failures;
+}

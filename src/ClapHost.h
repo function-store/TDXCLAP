@@ -1,0 +1,133 @@
+// A small CLAP host: loads one plugin, gives it events and audio, keeps its state. Knows nothing of TouchDesigner.
+//
+// Every call comes from one thread, the program's main thread. process() counts as CLAP's audio thread
+// while it runs, which CLAP allows: a host may mark any thread, the main one included, as the audio thread.
+#pragma once
+
+#include <clap/clap.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+class ClapModule;
+class PluginWindow;
+
+class ClapHost
+{
+public:
+    struct Param
+    {
+        clap_id id = 0;
+        std::string name, module;
+        double min = 0.0, max = 1.0, def = 0.0, value = 0.0;
+        uint32_t flags = 0;
+    };
+
+    struct Stats
+    {
+        int64_t blocks = 0, samples = 0;
+        int64_t noteEnds = 0, notesOut = 0, paramsOut = 0, otherOut = 0; // events the plugin sent
+    };
+
+    // A note the plugin has finished with, `offset` samples after the start of the process() it happened in
+    struct NoteEnd { int32_t id; int16_t key, channel; int64_t offset; };
+
+    static constexpr uint32_t kMaxBlock = 512;
+
+    ClapHost();
+    ~ClapHost();
+    ClapHost (const ClapHost&) = delete;
+    ClapHost& operator= (const ClapHost&) = delete;
+
+    // shadow: load a copy, so that a build can replace the file while it is in use
+    bool load (const std::wstring& path, uint32_t index, bool shadow, double sampleRate, std::string& error);
+    void unload();
+    bool isLoaded() const { return plugin != nullptr; }
+
+    bool setSampleRate (double sampleRate, std::string& error);
+
+    // What a plugin asked to have done on the main thread. Call it once a cook.
+    void idle();
+
+    std::string id() const, name() const, version() const;
+    uint32_t numInputs() const, numOutputs() const; // channels, all ports together
+    uint32_t latency() const;
+
+    void process (const float* const* in, uint32_t numIn, float* const* out, uint32_t numOut, uint32_t numSamples);
+
+    // Events, `delay` samples after the start of the next process(). Those at the same sample keep the order
+    // they were given in, so a note's expressions follow its note-on.
+    int32_t noteOn (int key, double velocity, int channel, int64_t delay);          // gives the note's id
+    bool noteOff (int32_t noteId, int64_t delay);                                   // false: no such note
+    bool noteExpression (int32_t noteId, int32_t expression, double value, int64_t delay);
+    void setParam (clap_id id, double value, int64_t delay);
+
+    // Added to the parameter, which stays where it is. noteId -1: for every note. Otherwise for that note alone,
+    // which can still be steered after its note-off, for as long as it sounds
+    bool paramMod (clap_id id, double amount, int32_t noteId, int64_t delay);
+
+    // The notes that stopped sounding since this was last called. A note still there when the plugin stops counts too
+    std::vector<NoteEnd> takeNoteEnds();
+    int notesSounding() const { return (int) notes.size(); }
+
+    std::vector<Param> params() const;
+    bool saveState (std::vector<char>& out) const;
+    bool loadState (const std::vector<char>& in);
+
+    // The plugin's window. owner is an HWND, or null. A window that is open already comes to the front.
+    bool openWindow (void* owner, std::string& error);
+    void closeWindow();
+    void* windowHandle() const; // null: not open
+
+    const Stats& stats() const { return counted; }
+
+private:
+    union AnyEvent
+    {
+        clap_event_header_t header;
+        clap_event_note_t note;
+        clap_event_note_expression_t expression;
+        clap_event_param_value_t param;
+        clap_event_param_mod_t mod;
+    };
+
+    struct Queued { int64_t at; AnyEvent event; };
+    struct Note { int32_t id; int16_t key, channel; bool released; };
+    struct Port { std::vector<std::vector<float>> data; std::vector<float*> pointers; };
+
+    void push (const AnyEvent& e, int64_t delay);
+    bool activate (std::string& error);
+    void deactivate();
+    Note* findNote (int32_t id);
+    void noteEnded (const clap_event_note_t& e, int64_t offset);
+    void makePorts (bool isInput, std::vector<Port>& ports, std::vector<clap_audio_buffer_t>& buffers);
+
+    static const void* CLAP_ABI getExtension (const clap_host_t*, const char* id);
+    static ClapHost& self (const clap_host_t* h) { return *static_cast<ClapHost*> (h->host_data); }
+
+    clap_host_t host {};
+    std::shared_ptr<ClapModule> module;
+    const clap_plugin_t* plugin = nullptr;
+    const clap_plugin_params_t* paramsExt = nullptr;
+    const clap_plugin_state_t* stateExt = nullptr;
+
+    unsigned long mainThread = 0;
+    bool active = false, processing = false, inProcess = false;
+    std::unique_ptr<PluginWindow> window;
+    long windowPlace[2] {};
+    bool windowPlaced = false; // it opens again where it was
+    bool wantsCallback = false, wantsRestart = false;
+    double rate = 48000.0;
+    int64_t position = 0;
+    int32_t nextNoteId = 0;
+
+    std::vector<Queued> queue;   // sorted by time
+    std::vector<AnyEvent> block; // those of the block being processed
+    std::vector<Note> notes;     // until the plugin says they have ended
+    std::vector<NoteEnd> ended;
+    std::vector<Port> inPorts, outPorts;
+    std::vector<clap_audio_buffer_t> inBuffers, outBuffers;
+    Stats counted;
+};

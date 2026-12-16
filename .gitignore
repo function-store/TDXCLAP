@@ -1,0 +1,8 @@
+build/
+Plugins/
+Backup/
+.vs/
+*.user
+__pycache__/
+.embody/
+.claude/
