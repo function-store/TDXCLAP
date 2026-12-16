@@ -1,9 +1,9 @@
 # The demo's own parameters. Most are read where they are used; these need something done.
 
 def onValueChange(par, prev):
-	if par.name == 'Release':
+	if par.name in ('Release', 'Lforate', 'Lfodepth'):
 		try:
-			parent().op('Sound').ext.SoundExt.SetRelease()
+			parent().op('Sound').ext.SoundExt.SetParameters()
 		except RuntimeError:  # nothing is loaded yet: onLoad() does it then
 			pass
 	return

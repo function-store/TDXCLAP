@@ -74,6 +74,7 @@ Names in the signatures can be given as keywords, except in `loadState`. Each me
 | `noteOn(key, velocity=1.0, channel=0, delay=0.0)` | the note's id, an `int` | `key` 0 to 127, `channel` 0 to 15, otherwise `ValueError`. `velocity` 0 to 1, not checked |
 | `noteOff(noteId, delay=0.0)` | `True`, or `False` if no such note is held | Starts the release |
 | `noteExpression(noteId, expression, value, delay=0.0)` | `True`, or `False` if the note has ended | See below. Another name is a `ValueError` |
+| `voiceOf(noteId)` | an `int` or `None` | The note's `Id` in the Voices input. `None` for a note from `noteOn`, or one that has ended |
 | `panic()` | `None` | Ends every note at once, without its release. Notes still to come are dropped |
 
 The expressions and their ranges are CLAP's. The operator does not check them, and it is up to the plugin which ones it follows.
@@ -106,6 +107,7 @@ Parameters go by name, and the first of that name is taken. A name the plugin do
 | `value` | where it is. Modulation is not in it |
 | `modulatable` | can `paramMod` move it? |
 | `perNote` | can `paramMod` move it for one note? |
+| `readOnly` | is it only shown by the plugin? `setParam` then raises `ValueError` |
 
 ### State
 
@@ -123,7 +125,7 @@ op('claphost1').loadState(comp.fetch('clap'))       # in onLoad()
 
 ## Callbacks
 
-Put them in the Callbacks DAT. Both are optional.
+Put them in the Callbacks DAT. All are optional.
 
 ```python
 def onLoad(op, restored):
@@ -131,6 +133,10 @@ def onLoad(op, restored):
 
 
 def onNoteEnd(op, noteId, key, channel, seconds, voice):
+	return
+
+
+def onCustomEvent(op, space, type, data, seconds):
 	return
 ```
 
@@ -158,6 +164,19 @@ What they return is not used. An error in one goes to the textport, and the oper
 - It may play new notes. They start with the next cook.
 - It is also called for notes cut off by `panic()`, a reload, another file or another sample rate. `seconds` is then 0.
 - It depends on the plugin saying when a note ends (`CLAP_EVENT_NOTE_END`). One that never does gives no callback for a note that fades out by itself.
+
+### onCustomEvent
+
+**When:** the plugin has sent an event of its own, of a kind CLAP does not have. It is for things that happen. A value that is always moving is better as a read-only parameter, which comes out as a [channel](#read-only-parameters).
+
+| Argument | |
+| --- | --- |
+| `space` | the name of the kind of events, such as `'com.example.plugin'`. The plugin asks the host for it (`clap.event-registry`) |
+| `type` | the event's number in that space |
+| `data` | `bytes`: what the event holds after CLAP's header. Its layout is for the plugin's maker to say |
+| `seconds` | where in this cook's audio it happened |
+
+It is called after the cook's `onNoteEnd` calls. Swarm sends one, when [two voices come into tune](../README.md#swarm-the-example).
 
 ## Rules
 
@@ -199,13 +218,18 @@ What they return is not used. An error in one goes to the textport, and the oper
 | `notes_out`, `params_out` | notes and parameter changes the plugin has sent. Only counted so far |
 | `state_restored` | 1 if the plugin took its state back when it last loaded |
 | `window_open` | 1 while the plugin's window is open |
+| `custom_events` | events of its own the plugin has sent since it loaded |
 | `state_entries` | for finding the fault in TouchDesigner: what it handed back from the project. -1: it did not ask |
 | `window_handle_given` | the same: 1 if TouchDesigner told the operator its window |
+
+### Read-only parameters
+
+What a plugin shows and nobody may set, such as a meter or an LFO, comes after these channels, one for each: `param_` and its name in lower case, with `_` for everything that is not a letter or a digit. Swarm's **Filter LFO** is `param_filter_lfo`. The value is in the parameter's own range, as it is at the end of the cook, so there is one for each frame.
 
 ## Not there yet
 
 - the plugin's parameters as TouchDesigner parameters
 - a callback when a knob is turned in the plugin's window, or for notes it sends
-- custom events, and tempo and transport
+- custom events to the plugin, and tempo and transport
 - a menu of the plugins in a file
 - keeping the state in the project by itself

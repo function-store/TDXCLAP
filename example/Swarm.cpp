@@ -3,6 +3,8 @@
 //  - Every note is a voice with an id. Pitch, Pan, Brightness and Level can be modulated for one voice alone.
 //  - Modulation is added to a parameter and leaves the parameter where it is.
 //  - A voice tells the host when it has stopped sounding, its release included (CLAP_EVENT_NOTE_END).
+//  - Two voices that come into tune with each other are reported, in an event of Swarm's own: see InTuneEvent.
+//  - One slow oscillator (LFO) moves the low-pass filter of every voice. The read-only parameter Filter LFO says where it is.
 //
 // Its window shows each voice as a spark: across is its pan, up its pitch, size its level, colour its brightness.
 #include <clap/clap.h>
@@ -15,6 +17,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -25,7 +28,7 @@ namespace
     constexpr int kVoices = 256;
     constexpr double kTwoPi = 6.283185307179586;
 
-    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, kParams };
+    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, LfoRate, LfoDepth, kParams };
     constexpr int kVoiceParams = 4; // the first four can be modulated, one voice at a time too
 
     struct ParamSpec { const char* name; double min, max, def; const char* unit; };
@@ -33,7 +36,31 @@ namespace
     // A parameter's id is its place here plus 1
     constexpr ParamSpec kSpecs[kParams] = {
         { "Pitch", -24.0, 24.0, 0.0, "st" }, { "Pan", -1.0, 1.0, 0.0, "" },        { "Brightness", 0.0, 1.0, 0.45, "" },
-        { "Level", 0.0, 1.0, 0.7, "" },      { "Attack", 0.001, 2.0, 0.005, "s" }, { "Release", 0.01, 8.0, 0.4, "s" } };
+        { "Level", 0.0, 1.0, 0.7, "" },      { "Attack", 0.001, 2.0, 0.005, "s" }, { "Release", 0.01, 8.0, 0.4, "s" },
+        { "Filter LFO Rate", 0.05, 8.0, 0.4, "Hz" }, { "Filter LFO Depth", 0.0, 4.0, 0.0, "oct" } };
+
+    constexpr double kFilterOctaves = 7.5; // the low-pass filter's reach, from Brightness 0 to 1
+
+    // Swarm's own event: two voices have come into tune by bending, and stayed there for a moment. Once, until they have
+    // been apart again. The host gives the space its number, asked for by this name (clap.event-registry). A host that
+    // does not know the extension gets no such events
+    constexpr const char* kSpace = "com.function-store.tdxclap.swarm";
+    constexpr uint16_t kInTune = 0;
+
+    struct InTuneEvent
+    {
+        clap_event_header_t header;
+        int32_t lower, higher; // the notes' ids
+        float interval;        // 0 a unison, 7 a fifth, 12 an octave
+        float strength;        // the level of the quieter of the two, 0 to 1
+    };
+
+    constexpr double kNear = 0.1, kApart = 0.3; // semitones
+    constexpr double kHold = 0.06;              // seconds
+    constexpr double kAudible = 0.08;           // a voice below this level is in tune with nobody
+
+    // Read-only: how far the LFO has moved the filter, in octaves. Not among the parameters above, as it is neither set nor saved
+    constexpr clap_id kLfoId = kParams + 1;
 
     double normalised (int i, double v) { return (v - kSpecs[i].min) / (kSpecs[i].max - kSpecs[i].min); }
 
@@ -43,6 +70,7 @@ namespace
         int32_t id = -1;
         int16_t port = 0, channel = 0, key = 60;
         uint64_t age = 0;
+        bool met = false; // has it been compared with the others?
         double velocity = 1.0;
         std::array<double, kVoiceParams> mod {};          // what the host adds for this voice alone
         double volume = 1.0, panning = 0.0, tuning = 0.0; // its note expressions
@@ -59,7 +87,7 @@ namespace
     };
 
     const wchar_t* const kClass = L"TDXCLAPSwarm";
-    constexpr int kWidth = 480, kHeight = 360, kField = 252; // at 96 dpi
+    constexpr int kWidth = 480, kHeight = 406, kField = 252; // at 96 dpi
     int windowsOpen = 0;
 
     HINSTANCE thisModule()
@@ -94,6 +122,8 @@ public:
         for (auto& v : voices) v.on = false;
         for (auto& s : seen) s.size = 0.0f;
         hostMod.fill (0.0);
+        lfoPhase = 0.0;
+        lfoNow = 0.0;
         ended.clear();
     }
 
@@ -129,6 +159,13 @@ public:
         }
 
         sendEnded (p->out_events);
+
+        if (p->frames_count > 0)
+        {
+            sendLfo (p->out_events, p->frames_count - 1);
+            sendInTune (p->out_events, p->frames_count);
+        }
+
         show();
         return CLAP_PROCESS_CONTINUE;
     }
@@ -213,6 +250,83 @@ public:
         ended.clear();
     }
 
+    void findSpace()
+    {
+        space = UINT16_MAX;
+
+        if (const auto* r = static_cast<const clap_host_event_registry_t*> (host->get_extension (host, CLAP_EXT_EVENT_REGISTRY)))
+            if (! r->query (host, kSpace, &space))
+                space = UINT16_MAX;
+    }
+
+    static double sounding (const Voice& v) { return v.key + v.now[Pitch]; }
+    static double loudness (const Voice& v) { return std::min (1.0, v.envelope * v.velocity * v.volume); }
+
+    // How far two voices are from the nearest of the intervals that count
+    static double outOfTune (const Voice& a, const Voice& b, double& interval)
+    {
+        const double apart = std::abs (sounding (a) - sounding (b));
+        interval = apart < 3.5 ? 0.0 : apart < 9.5 ? 7.0 : 12.0;
+        return std::abs (apart - interval);
+    }
+
+    // Every pair of voices, once a block
+    void sendInTune (const clap_output_events_t* out, uint32_t frames)
+    {
+        if (space == UINT16_MAX)
+            return;
+
+        int on[kVoices], count = 0;
+
+        for (int i = 0; i < kVoices; ++i)
+            if (voices[i].on) on[count++] = i;
+
+        for (int n = 1; n < count; ++n)
+            for (int m = 0; m < n; ++m)
+            {
+                auto& a = voices[on[n]];
+                auto& b = voices[on[m]];
+                auto& held = inTune[on[n]][on[m]];
+                double interval = 0.0;
+                const double off = outOfTune (a, b, interval);
+
+                if (! a.met || ! b.met)
+                    held = off < kApart ? kTold : 0.0f; // in tune from the start, as two notes of one key are: no news
+                else if (off > kApart)
+                    held = 0.0f;
+                else if (held != kTold)
+                {
+                    const double level = std::min (loudness (a), loudness (b));
+                    held = off < kNear && level > kAudible ? held + (float) (frames / rate) : 0.0f;
+
+                    if (held < kHold)
+                        continue;
+
+                    held = kTold;
+                    const bool aLower = sounding (a) < sounding (b);
+                    const InTuneEvent e { { sizeof (e), frames - 1, space, kInTune, 0 }, aLower ? a.id : b.id, aLower ? b.id : a.id, (float) interval, (float) level };
+                    out->try_push (out, &e.header);
+                }
+            }
+
+        for (int n = 0; n < count; ++n)
+            voices[on[n]].met = true;
+    }
+
+    double lfo() const { return lfoNow; }
+
+    // The read-only parameter, once a block. Sent last, at the block's last sample, so that it keeps to the order of time
+    void sendLfo (const clap_output_events_t* out, uint32_t time)
+    {
+        const double now = values[LfoDepth] * std::sin (kTwoPi * lfoPhase);
+
+        if (lfoNow.exchange (now) == now)
+            return;
+
+        const clap_event_param_value_t e { { sizeof (e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_DONT_RECORD }, kLfoId, nullptr, -1, -1, -1, -1, now };
+        out->try_push (out, &e.header);
+    }
+
     //==========================================================================
     // Parameters and state
     double value (int i) const { return values[i]; }
@@ -248,16 +362,24 @@ public:
     bool load (const clap_istream_t* s)
     {
         Saved d {};
+        size_t size = 0;
 
-        for (size_t at = 0; at < sizeof (d);)
+        while (size < sizeof (d))
         {
-            const auto n = s->read (s, reinterpret_cast<char*> (&d) + at, sizeof (d) - at);
-            if (n <= 0) return false;
-            at += (size_t) n;
+            const auto n = s->read (s, reinterpret_cast<char*> (&d) + size, sizeof (d) - size);
+            if (n < 0) return false;
+            if (n == 0) break;
+            size += (size_t) n;
         }
 
-        if (std::memcmp (d.what, "Swarm", 6) != 0 || d.version != 1 || d.count != kParams)
+        // One from before there was an LFO has fewer parameters, and the rest start where they are by default
+        const size_t head = offsetof (Saved, values);
+
+        if (size < head || std::memcmp (d.what, "Swarm", 6) != 0 || d.version != 1 || d.count > kParams || size < head + d.count * sizeof (double))
             return false;
+
+        for (int i = (int) d.count; i < kParams; ++i)
+            d.values[i] = kSpecs[i].def;
 
         for (int i = 0; i < kParams; ++i)
             if (std::isfinite (d.values[i])) values[i] = std::clamp (d.values[i], kSpecs[i].min, kSpecs[i].max);
@@ -372,6 +494,7 @@ private:
         const double attack = 1.0 / (values[Attack] * rate);
         const double release = std::pow (0.001, 1.0 / (values[Release] * rate)); // Release is the time to -60 dB
         const double follow = 1.0 - std::exp (-1.0 / (0.004 * rate));
+        const double lfoStep = values[LfoRate] / rate, lfoDepth = values[LfoDepth]; // the same for every voice
         constexpr uint32_t step = 16; // samples from one pitch, filter and gain to the next
 
         for (auto& v : voices)
@@ -396,7 +519,8 @@ private:
                 {
                     const double hz = 440.0 * std::pow (2.0, (v.key - 69 + v.now[Pitch]) / 12.0);
                     increment = std::min (0.45, hz / rate);
-                    const double cutoff = std::min (0.15 * rate, 80.0 * std::pow (2.0, v.now[Brightness] * 7.5));
+                    const double octaves = lfoDepth * std::sin (kTwoPi * (lfoPhase + (s - from) * lfoStep));
+                    const double cutoff = std::min (0.15 * rate, 80.0 * std::pow (2.0, std::max (-2.0, v.now[Brightness] * kFilterOctaves + octaves)));
                     f = 2.0 * std::sin (0.5 * kTwoPi * cutoff / rate);
                     const double gain = 0.2 * v.velocity * v.volume * v.now[Level] * v.now[Level];
                     const double angle = 0.125 * kTwoPi * (v.now[Pan] + 1.0);
@@ -426,6 +550,9 @@ private:
                 out[1][s] += (float) (v.low * v.envelope * right);
             }
         }
+
+        lfoPhase += (to - from) * lfoStep;
+        lfoPhase -= std::floor (lfoPhase);
     }
 
     void show()
@@ -441,7 +568,7 @@ private:
             seen[n].height = (float) ((v.key - 60 + v.now[Pitch]) / 60.0 + 0.5);
 
             for (int i = 0; i < kVoiceParams; ++i)
-                seen[n].value[i] = (float) normalised (i, std::clamp (v.now[i], kSpecs[i].min, kSpecs[i].max));
+                seen[n].value[i] = (float) normalised (i, std::clamp (v.now[i] + (i == Brightness ? lfoNow / kFilterOctaves : 0.0), kSpecs[i].min, kSpecs[i].max));
         }
     }
 
@@ -454,16 +581,18 @@ private:
         return { (LONG) (x * u), (LONG) (y * u), (LONG) ((x + 136.0) * u), (LONG) ((y + 6.0) * u) };
     }
 
-    // Attack and Release are finer towards their short end
+    // Times and the LFO's rate are finer towards their short end
+    static bool isFine (int i) { return i == Attack || i == Release || i == LfoRate; }
+
     static double toSlider (int i, double v)
     {
         const double n = normalised (i, v);
-        return i >= kVoiceParams ? std::cbrt (n) : n;
+        return isFine (i) ? std::cbrt (n) : n;
     }
 
     static double fromSlider (int i, double n)
     {
-        if (i >= kVoiceParams) n = n * n * n;
+        if (isFine (i)) n = n * n * n;
         return kSpecs[i].min + n * (kSpecs[i].max - kSpecs[i].min);
     }
 
@@ -668,6 +797,13 @@ private:
     std::array<Seen, kVoices> seen {};
     std::vector<clap_event_note_t> ended;
     uint64_t ages = 0;
+    double lfoPhase = 0.0;
+    std::atomic<double> lfoNow { 0.0 };
+    uint16_t space = UINT16_MAX; // the number the host gave kSpace
+
+    // Seconds each pair of voices has been in tune, or that it has been told
+    static constexpr float kTold = -1.0f;
+    std::array<std::array<float, kVoices>, kVoices> inTune {};
     int dragged = -1;
 };
 
@@ -717,18 +853,29 @@ namespace
         } };
 
     const clap_plugin_params_t paramsExt {
-        [] (const clap_plugin_t*) -> uint32_t { return kParams; },
+        [] (const clap_plugin_t*) -> uint32_t { return kParams + 1; },
         [] (const clap_plugin_t*, uint32_t i, clap_param_info_t* info)
         {
-            if (i >= kParams) return false;
+            if (i > kParams) return false;
             *info = {};
             info->id = i + 1;
+
+            if (info->id == kLfoId)
+            {
+                info->flags = CLAP_PARAM_IS_READONLY;
+                copyText (info->name, "Filter LFO");
+                copyText (info->module, "Filter LFO");
+                info->min_value = -kSpecs[LfoDepth].max;
+                info->max_value = kSpecs[LfoDepth].max;
+                return true;
+            }
+
             info->flags = CLAP_PARAM_IS_AUTOMATABLE;
             if (i < kVoiceParams)
                 info->flags |= CLAP_PARAM_IS_MODULATABLE | CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID | CLAP_PARAM_IS_MODULATABLE_PER_KEY
                              | CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL | CLAP_PARAM_IS_MODULATABLE_PER_PORT;
             copyText (info->name, kSpecs[i].name);
-            copyText (info->module, i < kVoiceParams ? "Voice" : "Envelope");
+            copyText (info->module, i < kVoiceParams ? "Voice" : i < LfoRate ? "Envelope" : "Filter LFO");
             info->min_value = kSpecs[i].min;
             info->max_value = kSpecs[i].max;
             info->default_value = kSpecs[i].def;
@@ -736,14 +883,15 @@ namespace
         },
         [] (const clap_plugin_t* p, clap_id id, double* v)
         {
+            if (id == kLfoId) { *v = of (p).lfo(); return true; }
             if (id < 1 || id > kParams) return false;
             *v = of (p).value ((int) id - 1);
             return true;
         },
         [] (const clap_plugin_t*, clap_id id, double v, char* text, uint32_t size)
         {
-            if (id < 1 || id > kParams) return false;
-            const auto* unit = kSpecs[id - 1].unit;
+            if (id < 1 || id > kLfoId) return false;
+            const auto* unit = id == kLfoId ? "oct" : kSpecs[id - 1].unit;
             std::snprintf (text, size, *unit != 0 ? "%.3g %s" : "%.3g", v, unit);
             return true;
         },
@@ -809,7 +957,7 @@ namespace
 
     const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
 
-    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.1.0",
+    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.2.0",
                                                 "A voice for every particle: the example instrument of TDXCLAP", features };
 
     const clap_plugin_factory_t factory {
@@ -826,7 +974,7 @@ const clap_plugin_t* Swarm::start()
 {
     plugin.desc = &descriptor;
     plugin.plugin_data = this;
-    plugin.init = [] (const clap_plugin_t*) { return true; };
+    plugin.init = [] (const clap_plugin_t* p) { of (p).findSpace(); return true; };
     plugin.destroy = [] (const clap_plugin_t* p) { delete &of (p); };
     plugin.activate = [] (const clap_plugin_t* p, double sampleRate, uint32_t, uint32_t)
     {

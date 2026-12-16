@@ -29,11 +29,14 @@ public:
     struct Stats
     {
         int64_t blocks = 0, samples = 0;
-        int64_t noteEnds = 0, notesOut = 0, paramsOut = 0, otherOut = 0; // events the plugin sent
+        int64_t noteEnds = 0, notesOut = 0, paramsOut = 0, customOut = 0, otherOut = 0; // events the plugin sent
     };
 
     // A note the plugin has finished with, `offset` samples after the start of the process() it happened in
     struct NoteEnd { int32_t id; int16_t key, channel; int64_t offset; std::optional<int> voice; };
+
+    // An event of the plugin's own, in a space it asked for by name. data is what comes after CLAP's header
+    struct CustomEvent { std::string space; uint16_t type; std::vector<char> data; int64_t offset; };
 
     static constexpr uint32_t kMaxBlock = 512;
 
@@ -73,13 +76,22 @@ public:
 
     // The notes that stopped sounding since this was last called. A note still there when the plugin stops counts too
     std::vector<NoteEnd> takeNoteEnds();
+    std::vector<CustomEvent> takeCustomEvents(); // those sent since this was last called
     int notesSounding() const { return (int) notes.size(); }
     bool isSounding (int32_t noteId) { return findNote (noteId) != nullptr; }
+
+    // The caller's own number for a note, as given to noteOn. Nothing if it has none, or has ended
+    std::optional<int> voiceOf (int32_t noteId) { const auto* n = findNote (noteId); return n != nullptr ? n->voice : std::nullopt; }
 
     // Another number each time the plugin starts: after loading, and when it was stopped. Notes and modulation are gone then
     int64_t generation() const { return starts; }
 
     std::vector<Param> params() const;
+    double paramValue (clap_id id) const;
+
+    // What the plugin shows and nobody may set: a meter, an LFO. Their values are current after each process()
+    const std::vector<Param>& readOnlyParams();
+
     bool saveState (std::vector<char>& out) const;
     bool loadState (const std::vector<char>& in);
 
@@ -109,6 +121,7 @@ private:
     void deactivate();
     void dropQueuedNotes(); // those that have not started yet never do
     Note* findNote (int32_t id);
+    void customEvent (const clap_event_header_t& e, int64_t offset);
     void noteEnded (const clap_event_note_t& e, int64_t offset);
     void makePorts (bool isInput, std::vector<Port>& ports, std::vector<clap_audio_buffer_t>& buffers);
 
@@ -136,7 +149,11 @@ private:
     std::vector<AnyEvent> block; // those of the block being processed
     std::vector<Note> notes;     // until the plugin says they have ended
     std::vector<NoteEnd> ended;
+    std::vector<std::string> spaces; // the event spaces plugins asked for: the first is number 1, as 0 is CLAP's own
+    std::vector<CustomEvent> custom;
     std::vector<Port> inPorts, outPorts;
+    std::vector<Param> readOnly;
+    bool readOnlyKnown = false; // until the plugin says that its parameters are others
     std::vector<clap_audio_buffer_t> inBuffers, outBuffers;
     Stats counted;
 };

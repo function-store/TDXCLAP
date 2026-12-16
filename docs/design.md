@@ -60,7 +60,7 @@ All of these feed one event list, sorted by time:
   ```python
   def onNoteEnd(op, noteId, key, channel, seconds, voice): ...  # this one is built
   def onParamValue(op, paramId, value, seconds): ...  # the plugin's own UI moved a knob
-  def onCustomEvent(op, space, type, data, seconds): ...
+  def onCustomEvent(op, space, type, data, seconds): ...  # and this one
   ```
 - An optional **events DAT output** with the same rows, for those who prefer a table.
 - **`clap.event-registry`**: the host answers `query("com.example.voices")` with a space id. Events in that space go to `onCustomEvent` as raw bytes plus a struct layout the plugin can describe, or simply as bytes for Python to unpack.
@@ -162,5 +162,5 @@ Derivative's headers may only be used with TouchDesigner, and have to keep their
 2. `paramMod()`, for a whole plugin and for one note, `onNoteEnd` in a callbacks DAT, and Swarm to show them. Done (2026-12-16).
 3. The demonstration with Swarm, then voices and modulation straight from channels, and the demonstration without a script that runs every frame. Done (2026-12-16).
 4. The same with a plugin by someone else, and beside the Audio VST CHOP.
-5. Custom events, out of Swarm first.
+5. Custom events out of Swarm, to a callback, and read-only parameters as channels of the Info CHOP. Done (2026-12-16).
 6. A COMP around the operator, with the plugin's parameters, which also keeps its state.

@@ -1,6 +1,6 @@
 // A CLAP host as a TouchDesigner CHOP: audio out (and in), voices and modulation from CHOPs, all of it from Python too,
-// note ends to a callbacks DAT.
-// A prototype: no custom events. See docs/design.md.
+// note ends and the plugin's own events to a callbacks DAT.
+// A prototype. See docs/design.md.
 #include <Python.h>
 
 #include "CHOP_CPlusPlusBase.h"
@@ -9,6 +9,7 @@
 
 #include <windows.h>
 
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -122,6 +123,7 @@ public:
         sliceSamples = out->numSamples;
         milliseconds = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - before).count();
         tellNoteEnds();
+        tellCustomEvents();
     }
 
     void inputConnectorLabel (int index, OP_InputLabel* label, void*) override
@@ -243,17 +245,35 @@ public:
             s->setString ((host.name() + " " + host.version()).c_str());
     }
 
-    int32_t getNumInfoCHOPChans (void*) override { return 17; }
+    // The plugin's read-only parameters come after the operator's own channels
+    static constexpr int kInfoChannels = 18;
+    int32_t getNumInfoCHOPChans (void*) override { return kInfoChannels + (int32_t) host.readOnlyParams().size(); }
+
+    // Filter LFO: param_filter_lfo
+    static std::string channelName (const ClapHost::Param& p)
+    {
+        std::string s = "param_";
+        for (unsigned char c : p.name) s += std::isalnum (c) != 0 ? (char) std::tolower (c) : '_';
+        return s;
+    }
 
     void getInfoCHOPChan (int32_t index, OP_InfoCHOPChan* chan, void*) override
     {
+        if (index >= kInfoChannels)
+        {
+            const auto& p = host.readOnlyParams()[(size_t) (index - kInfoChannels)];
+            chan->name->setString (channelName (p).c_str());
+            chan->value = (float) host.paramValue (p.id);
+            return;
+        }
+
         const auto& s = host.stats();
         const std::pair<const char*, double> all[] = {
             { "loaded", host.isLoaded() }, { "on_main_thread", cookThread != 0 }, { "cooks_before_window", cooksBeforeWindow },
             { "blocks", (double) s.blocks }, { "samples", (double) s.samples }, { "slice_samples", sliceSamples },
             { "peak", peak }, { "milliseconds", milliseconds }, { "latency", host.latency() },
             { "note_ends", (double) s.noteEnds }, { "notes_out", (double) s.notesOut },
-            { "notes_sounding", host.notesSounding() }, { "params_out", (double) s.paramsOut }, { "state_restored", stateRestored },
+            { "notes_sounding", host.notesSounding() }, { "params_out", (double) s.paramsOut }, { "custom_events", (double) s.customOut }, { "state_restored", stateRestored },
             { "window_open", host.windowHandle() != nullptr }, { "state_entries", stateEntries }, { "window_handle_given", node->mainWindowHandle != nullptr } };
 
         chan->name->setString (all[index].first);
@@ -325,6 +345,20 @@ private:
             PyTuple_SET_ITEM (args, 4, PyFloat_FromDouble ((double) n.offset / rate));
             PyTuple_SET_ITEM (args, 5, n.voice ? PyLong_FromLong (*n.voice) : Py_NewRef (Py_None));
             call ("onNoteEnd", args);
+        }
+    }
+
+    // onCustomEvent() in the Callbacks DAT, once for each event of the plugin's own
+    void tellCustomEvents()
+    {
+        for (const auto& e : host.takeCustomEvents())
+        {
+            auto* args = node->context->createArgumentsTuple (4, nullptr);
+            PyTuple_SET_ITEM (args, 1, PyUnicode_DecodeUTF8 (e.space.data(), (Py_ssize_t) e.space.size(), "replace"));
+            PyTuple_SET_ITEM (args, 2, PyLong_FromLong (e.type));
+            PyTuple_SET_ITEM (args, 3, PyBytes_FromStringAndSize (e.data.data(), (Py_ssize_t) e.data.size()));
+            PyTuple_SET_ITEM (args, 4, PyFloat_FromDouble ((double) e.offset / rate));
+            call ("onCustomEvent", args);
         }
     }
 
@@ -452,6 +486,22 @@ namespace
         return c != nullptr ? PyBool_FromLong (c->host.noteOff (noteId, samples (*c, delay))) : nullptr;
     }
 
+    PyObject* voiceOf (PyObject* self, PyObject* arg)
+    {
+        const long noteId = PyLong_AsLong (arg);
+
+        if (noteId == -1 && PyErr_Occurred() != nullptr)
+            return nullptr;
+
+        auto* c = loadedChop (self);
+
+        if (c == nullptr)
+            return nullptr;
+
+        const auto voice = c->host.voiceOf ((int32_t) noteId);
+        return voice ? PyLong_FromLong (*voice) : Py_NewRef (Py_None);
+    }
+
     PyObject* panic (PyObject* self, PyObject*)
     {
         auto* c = loadedChop (self);
@@ -501,6 +551,9 @@ namespace
         for (auto& p : c->host.params())
             if (p.name == name)
             {
+                if ((p.flags & CLAP_PARAM_IS_READONLY) != 0)
+                    return PyErr_Format (PyExc_ValueError, "%s is read-only", name);
+
                 c->host.setParam (p.id, value, samples (*c, delay));
                 Py_RETURN_NONE;
             }
@@ -583,9 +636,10 @@ namespace
 
         for (auto& p : c->host.params())
         {
-            auto* d = Py_BuildValue ("{s:I,s:s,s:s,s:d,s:d,s:d,s:d,s:O,s:O}", "id", p.id, "name", p.name.c_str(), "module", p.module.c_str(),
+            auto* d = Py_BuildValue ("{s:I,s:s,s:s,s:d,s:d,s:d,s:d,s:O,s:O,s:O}", "id", p.id, "name", p.name.c_str(), "module", p.module.c_str(),
                                      "min", p.min, "max", p.max, "default", p.def, "value", p.value,
                                      "modulatable", (p.flags & CLAP_PARAM_IS_MODULATABLE) != 0 ? Py_True : Py_False,
+                                     "readOnly", (p.flags & CLAP_PARAM_IS_READONLY) != 0 ? Py_True : Py_False,
                                      "perNote", (p.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID) != 0 ? Py_True : Py_False);
 
             if (d == nullptr || PyList_Append (list, d) != 0)
@@ -604,13 +658,14 @@ namespace
     PyMethodDef methods[] = {
         { "noteOn", (PyCFunction) (void*) noteOn, METH_VARARGS | METH_KEYWORDS, "noteOn(key, velocity=1.0, channel=0, delay=0.0) -> noteId. delay is in seconds from the start of the next cook's audio." },
         { "noteOff", (PyCFunction) (void*) noteOff, METH_VARARGS | METH_KEYWORDS, "noteOff(noteId, delay=0.0) -> bool. False when no such note is held." },
+        { "voiceOf", voiceOf, METH_O, "voiceOf(noteId) -> int or None. The note's Id in the Voices input. None for a note from noteOn(), or one that has ended." },
         { "panic", panic, METH_NOARGS, "panic(). Every note ends at once, without its release." },
         { "noteExpression", (PyCFunction) (void*) noteExpression, METH_VARARGS | METH_KEYWORDS, "noteExpression(noteId, expression, value, delay=0.0) -> bool. expression: volume, pan, tuning (semitones), vibrato, expression, brightness, pressure." },
         { "setParam", (PyCFunction) (void*) setParam, METH_VARARGS | METH_KEYWORDS, "setParam(name, value, delay=0.0). In the parameter's own range, as params() gives it." },
         { "paramMod", (PyCFunction) (void*) paramMod, METH_VARARGS | METH_KEYWORDS, "paramMod(name, amount, noteId=None, delay=0.0) -> bool. Adds amount to the parameter and leaves the parameter where it is; 0 takes it away. With a noteId it is for that note alone, also while it fades. False when the note has ended." },
         { "saveState", saveState, METH_NOARGS, "saveState() -> bytes. Everything the plugin is, for loadState()." },
         { "loadState", loadState, METH_VARARGS, "loadState(bytes) -> bool. False when the plugin would not take it." },
-        { "params", params, METH_NOARGS, "params() -> list of dicts: id, name, module, min, max, default, value, modulatable, perNote." },
+        { "params", params, METH_NOARGS, "params() -> list of dicts: id, name, module, min, max, default, value, modulatable, perNote, readOnly." },
         { nullptr, nullptr, 0, nullptr } };
 
     const char* callbacks =
@@ -628,6 +683,15 @@ namespace
         "	# noteId - what noteOn() gave\n"
         "	# seconds - where in this cook's audio it ended\n"
         "	# voice - its Id in the Voices input, or None for a note from noteOn()\n"
+        "	return\n"
+        "\n"
+        "def onCustomEvent(op, space, type, data, seconds):\n"
+        "	# The plugin has sent an event of its own. What is in it is for the plugin's maker to say.\n"
+        "	#\n"
+        "	# space - the name of the kind of events, such as 'com.example.plugin'\n"
+        "	# type - the event's number in that space\n"
+        "	# data - bytes, for struct.unpack()\n"
+        "	# seconds - where in this cook's audio it happened\n"
         "	return\n";
 }
 

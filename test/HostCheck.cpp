@@ -5,8 +5,10 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <map>
 
@@ -383,6 +385,124 @@ namespace
     }
 
     // The window as it is drawn, as a .bmp
+    // Swarm's filter LFO, read from its read-only parameter
+    void checkReadOnly (const std::wstring& path, const std::vector<char>& state)
+    {
+        ClapHost host;
+        std::string error;
+        host.load (path, 0, true, 48000.0, error);
+        const auto shown = host.readOnlyParams();
+        check (shown.size() == 1 && shown[0].name == "Filter LFO", "the plugin's read-only parameter is found", (double) shown.size());
+
+        if (shown.empty())
+            return;
+
+        set (host, "Release", 0.1);
+        host.noteOn (48, 0.8, 0, 0);
+        run (host, 10);
+        check (host.paramValue (shown[0].id) == 0.0, "with no depth the LFO does nothing");
+
+        host.load (path, 0, true, 48000.0, error);
+        set (host, "Filter LFO Rate", 2.0);
+        set (host, "Filter LFO Depth", 3.0);
+        host.noteOn (48, 0.8, 0, 0);
+        run (host, 10);
+
+        // Two seconds: what it says at the end of each cook, against the sine and against that cook's sound
+        double furthest = 0.0, sharp[2] {}, count[2] {};
+
+        for (int i = 0; i < 120; ++i)
+        {
+            const auto x = run (host, 1);
+            const double octaves = host.paramValue (host.readOnlyParams()[0].id);
+            furthest = std::max (furthest, std::abs (octaves - 3.0 * std::sin (6.283185307179586 * (i + 11) * 800 * 2.0 / 48000.0)));
+
+            if (std::abs (octaves) < 2.0)
+                continue;
+
+            double bend = 0.0, size = 0.0; // the second difference weighs high partials most
+            for (size_t s = 2; s < x.size(); ++s) { const double d = x[s] - 2.0 * x[s - 1] + x[s - 2]; bend += d * d; size += x[s] * x[s]; }
+            sharp[octaves > 0.0] += std::sqrt (bend / size);
+            ++count[octaves > 0.0];
+        }
+
+        const double ratio = (sharp[1] / count[1]) / (sharp[0] / count[0]);
+        check (furthest < 1.0e-3, "it says where the LFO is after each cook", furthest);
+        check (ratio > 5.0, "and the sound is brighter when it says the filter is open", ratio);
+
+        // A state from before the LFO: six parameters
+        auto old = state;
+        old.resize (16 + 6 * sizeof (double));
+        old[12] = 6;
+        check (host.loadState (old) && value (host, "Brightness") == 0.8 && value (host, "Filter LFO Depth") == 0.0, "a state from before the LFO still loads");
+        old.pop_back();
+        check (! host.loadState (old), "one that is cut short does not");
+    }
+
+    // Swarm's own event: two voices come into tune
+    void checkCustomEvents (const std::wstring& path)
+    {
+        struct InTune { int32_t lower, higher; float interval, strength; };
+        ClapHost host;
+        std::string error;
+        host.load (path, 0, true, 48000.0, error);
+        const auto pitch = host.params()[0].id;
+
+        // Bends a note from one place to another, then gives what was sent meanwhile
+        auto bend = [&] (int32_t note, double from, double to, int cooks)
+        {
+            for (int i = 1; i <= cooks; ++i)
+            {
+                host.paramMod (pitch, from + (to - from) * i / cooks, note, 0);
+                run (host, 1);
+            }
+
+            run (host, 20);
+            return host.takeCustomEvents();
+        };
+
+        const auto a = host.noteOn (60, 0.8, 0, 0, 100), b = host.noteOn (65, 0.5, 0, 0, 200), c = host.noteOn (60, 0.8, 0, 0, 300);
+        check (bend (b, 0.0, 0.0, 10).empty(), "voices on one key are no news, nor is a fourth");
+
+        auto events = bend (b, 0.0, 2.0, 20); // both on key 60 are a fifth below it now
+        InTune e {};
+        const bool sized = events.size() == 2 && events[0].data.size() == sizeof (e);
+        if (sized) std::memcpy (&e, events[0].data.data(), sizeof (e));
+        check (sized && events[0].space == "com.function-store.tdxclap.swarm" && events[0].type == 0, "the plugin's own event comes, with its space's name", (double) events.size());
+        check ((e.lower == a || e.lower == c) && e.higher == b && e.interval == 7.0f && std::abs (e.strength - 0.5f) < 0.01f, "with the two notes, the fifth and the level", e.strength);
+        check (events.empty() || events[0].offset == 511 || events[0].offset == 799, "at its sample in the cook");
+        check (host.voiceOf (a) == 100 && host.voiceOf (b) == 200 && ! host.voiceOf (9999), "a note's id gives the caller's own number");
+
+        check (bend (b, 2.0, 2.0, 60).empty(), "it is told once");
+        check (bend (b, 2.0, 3.0, 20).empty() && bend (b, 3.0, 2.0, 20).size() == 2, "and again after they were apart");
+        check (bend (b, 2.0, -5.0, 10).size() == 2, "passing a fourth is nothing, the unison at the end is"); // 60, 60 and 60
+        check (bend (b, -5.0, 9.0, 6).empty(), "nor is rushing past a fifth");
+        check (bend (b, 9.0, 7.0, 20).size() == 2, "an octave counts");
+
+        host.panic();
+        run (host, 2);
+        host.takeCustomEvents();
+        host.noteOn (60, 0.8, 0, 0);
+        const auto quiet = host.noteOn (65, 0.05, 0, 0);
+        check (bend (quiet, 0.0, 2.0, 20).empty(), "a voice that is hardly heard does not count");
+        host.panic();
+
+        // What comparing everyone with everyone costs
+        std::vector<int32_t> many;
+        for (int i = 0; i < 250; ++i) many.push_back (host.noteOn (40 + i % 48, 0.5, 0, 0));
+        run (host, 10);
+        const auto start = std::chrono::steady_clock::now();
+        run (host, 120);
+        std::printf ("      250 voices: %.2f ms a cook, the sound included\n", std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count() / 120);
+        host.takeCustomEvents();
+
+        host.load (path, 0, true, 48000.0, error);
+        host.noteOn (60, 0.8, 0, 0);
+        const auto again = host.noteOn (65, 0.8, 0, 0);
+        run (host, 5);
+        check (bend (again, 0.0, 2.0, 20).size() == 1, "the space is there again after a reload");
+    }
+
     void picture (HWND w, const wchar_t* file)
     {
         RECT r {};
@@ -543,6 +663,8 @@ int wmain (int argc, wchar_t** argv)
 
     checkVoices (path);
     checkInputs (path);
+    checkReadOnly (path, state);
+    checkCustomEvents (path);
     checkWindow (host);
 
     check (host.setSampleRate (44100.0, error), "runs at another sample rate");

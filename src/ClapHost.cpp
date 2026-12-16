@@ -161,7 +161,7 @@ const void* CLAP_ABI ClapHost::getExtension (const clap_host_t*, const char* id)
         [] (const clap_host_t* h) { return self (h).inProcess && GetCurrentThreadId() == self (h).mainThread; } };
 
     static const clap_host_params_t hostParams {
-        [] (const clap_host_t*, clap_param_rescan_flags) {}, // params() always asks the plugin
+        [] (const clap_host_t* h, clap_param_rescan_flags) { self (h).readOnlyKnown = false; }, // params() always asks the plugin
         [] (const clap_host_t*, clap_id, clap_param_clear_flags) {},
         [] (const clap_host_t*) {} };                        // process() comes every cook
 
@@ -183,6 +183,22 @@ const void* CLAP_ABI ClapHost::getExtension (const clap_host_t*, const char* id)
         [] (const clap_host_t*) { return false; },
         [] (const clap_host_t*, bool) {} }; // for windows that float, which are not used
 
+    static const clap_host_event_registry_t eventRegistry {
+        [] (const clap_host_t* h, const char* name, uint16_t* number)
+        {
+            auto& all = self (h).spaces;
+            *number = UINT16_MAX;
+
+            if (name == nullptr || *name == 0 || all.size() >= UINT16_MAX - 1)
+                return false;
+
+            auto at = std::find (all.begin(), all.end(), name);
+            if (at == all.end()) at = all.insert (at, name);
+            *number = (uint16_t) (at - all.begin() + 1);
+            return true;
+        } };
+
+    if (std::strcmp (id, CLAP_EXT_EVENT_REGISTRY) == 0) return &eventRegistry;
     if (std::strcmp (id, CLAP_EXT_GUI) == 0)          return &hostGui;
     if (std::strcmp (id, CLAP_EXT_THREAD_CHECK) == 0) return &threadCheck;
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0)       return &hostParams;
@@ -249,6 +265,9 @@ void ClapHost::unload()
     stateExt = nullptr;
     module.reset(); // after the plugin: this may unload its code
     queue.clear();
+    custom.clear();
+    readOnly.clear();
+    readOnlyKnown = false;
     inPorts.clear();
     outPorts.clear();
     inBuffers.clear();
@@ -460,6 +479,17 @@ int32_t ClapHost::noteOn (int key, double velocity, int channel, int64_t delay, 
     return n.id;
 }
 
+std::vector<ClapHost::CustomEvent> ClapHost::takeCustomEvents() { return std::exchange (custom, {}); }
+
+void ClapHost::customEvent (const clap_event_header_t& e, int64_t offset)
+{
+    if (e.space_id > spaces.size() || e.size < sizeof (e))
+        return; // in a space nobody asked for
+
+    const auto* data = reinterpret_cast<const char*> (&e);
+    custom.push_back ({ spaces[e.space_id - 1u], e.type, { data + sizeof (e), data + e.size }, offset });
+}
+
 bool ClapHost::noteOff (int32_t noteId, int64_t delay)
 {
     auto* n = findNote (noteId);
@@ -587,7 +617,7 @@ void ClapHost::process (const float* const* in, uint32_t numIn, float* const* ou
                 auto& o = *static_cast<Out*> (l->ctx);
                 auto& s = o.host.counted;
 
-                if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)  ++s.otherOut;
+                if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)  { ++s.customOut; o.host.customEvent (*e, (int64_t) o.start + e->time); }
                 else if (e->type == CLAP_EVENT_NOTE_END)      { ++s.noteEnds; o.host.noteEnded (*reinterpret_cast<const clap_event_note_t*> (e), (int64_t) o.start + e->time); }
                 else if (e->type == CLAP_EVENT_NOTE_ON)       ++s.notesOut;
                 else if (e->type == CLAP_EVENT_PARAM_VALUE)   ++s.paramsOut;
@@ -644,6 +674,25 @@ std::vector<ClapHost::Param> ClapHost::params() const
     }
 
     return list;
+}
+
+double ClapHost::paramValue (clap_id id) const
+{
+    double v = 0.0;
+    if (paramsExt != nullptr) paramsExt->get_value (plugin, id, &v);
+    return v;
+}
+
+const std::vector<ClapHost::Param>& ClapHost::readOnlyParams()
+{
+    if (plugin != nullptr && ! std::exchange (readOnlyKnown, true))
+    {
+        readOnly = params();
+        readOnly.erase (std::remove_if (readOnly.begin(), readOnly.end(), [] (const Param& p)
+                        { return (p.flags & CLAP_PARAM_IS_READONLY) == 0 || (p.flags & CLAP_PARAM_IS_HIDDEN) != 0; }), readOnly.end());
+    }
+
+    return readOnly;
 }
 
 bool ClapHost::saveState (std::vector<char>& out) const
