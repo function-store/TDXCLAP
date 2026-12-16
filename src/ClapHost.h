@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 class ClapModule;
@@ -38,6 +39,18 @@ public:
     // An event of the plugin's own, in a space it asked for by name. data is what comes after CLAP's header
     struct CustomEvent { std::string space; uint16_t type; std::vector<char> data; int64_t offset; };
 
+    // A parameter the plugin has moved by itself, such as a knob turned in its window
+    struct ParamChange { clap_id id; double value; int64_t offset; };
+
+    // Where the music is at the start of a process(), for plugins that keep to a tempo. A beat is a quarter note
+    struct Transport
+    {
+        bool playing = true;
+        double tempo = 120.0;
+        int numerator = 4, denominator = 4;
+        double seconds = 0.0, beats = 0.0;
+    };
+
     static constexpr uint32_t kMaxBlock = 512;
 
     ClapHost();
@@ -59,7 +72,9 @@ public:
     uint32_t numInputs() const, numOutputs() const; // channels, all ports together
     uint32_t latency() const;
 
-    void process (const float* const* in, uint32_t numIn, float* const* out, uint32_t numOut, uint32_t numSamples);
+    // transport null: the plugin is told nothing of a tempo
+    void process (const float* const* in, uint32_t numIn, float* const* out, uint32_t numOut, uint32_t numSamples,
+                  const Transport* transport = nullptr);
 
     // Events, `delay` samples after the start of the next process(). Those at the same sample keep the order
     // they were given in, so a note's expressions follow its note-on.
@@ -77,6 +92,11 @@ public:
     // The notes that stopped sounding since this was last called. A note still there when the plugin stops counts too
     std::vector<NoteEnd> takeNoteEnds();
     std::vector<CustomEvent> takeCustomEvents(); // those sent since this was last called
+    std::vector<ParamChange> takeParamChanges(); // the same, the last of each parameter. Read-only ones are not among them
+
+    // True once after the parameters have become others, or have other values, without the plugin saying which
+    bool takeParamsChanged() { return std::exchange (paramsOther, false); }
+
     int notesSounding() const { return (int) notes.size(); }
     bool isSounding (int32_t noteId) { return findNote (noteId) != nullptr; }
 
@@ -88,6 +108,10 @@ public:
 
     std::vector<Param> params() const;
     double paramValue (clap_id id) const;
+    std::string paramText (clap_id id, double value) const; // how the plugin writes it. Empty: it does not say
+
+    // The same without their values, and without asking the plugin again
+    const std::vector<Param>& knownParams();
 
     // What the plugin shows and nobody may set: a meter, an LFO. Their values are current after each process()
     const std::vector<Param>& readOnlyParams();
@@ -122,6 +146,7 @@ private:
     void dropQueuedNotes(); // those that have not started yet never do
     Note* findNote (int32_t id);
     void customEvent (const clap_event_header_t& e, int64_t offset);
+    void paramMoved (const clap_event_param_value_t& e, int64_t offset);
     void noteEnded (const clap_event_note_t& e, int64_t offset);
     void makePorts (bool isInput, std::vector<Port>& ports, std::vector<clap_audio_buffer_t>& buffers);
 
@@ -152,8 +177,10 @@ private:
     std::vector<std::string> spaces; // the event spaces plugins asked for: the first is number 1, as 0 is CLAP's own
     std::vector<CustomEvent> custom;
     std::vector<Port> inPorts, outPorts;
-    std::vector<Param> readOnly;
-    bool readOnlyKnown = false; // until the plugin says that its parameters are others
+    std::vector<ParamChange> moved;
+    std::vector<Param> known, readOnly;
+    bool paramsKnown = false; // until the plugin says that its parameters are others
+    bool paramsOther = false;
     std::vector<clap_audio_buffer_t> inBuffers, outBuffers;
     Stats counted;
 };

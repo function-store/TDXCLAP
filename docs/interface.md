@@ -1,6 +1,6 @@
 # The CLAP Host CHOP: interface
 
-Everything the operator takes and gives, as it works now (version 0.1). What a host inside TouchDesigner could offer beyond this is in [design.md](design.md), and why it would be worth having in [why-clap.md](why-clap.md).
+Everything the operator takes and gives, as it works now (version 0.2). What a host inside TouchDesigner could offer beyond this is in [design.md](design.md), and why it would be worth having in [why-clap.md](why-clap.md).
 
 - [Parameters](#parameters)
 - [Output and inputs](#output-and-inputs)
@@ -8,6 +8,7 @@ Everything the operator takes and gives, as it works now (version 0.1). What a h
 - [Callbacks](#callbacks)
 - [Rules](#rules)
 - [Info CHOP](#info-chop)
+- [The ClapPlugin COMP](#the-clapplugin-comp)
 - [Not there yet](#not-there-yet)
 
 The operator's type is `ClaphostCHOP`, its label **CLAP Host**.
@@ -25,6 +26,22 @@ The operator's type is `ClaphostCHOP`, its label **CLAP Host**.
 | Callbacks DAT | `callbacks` | none | The DAT with the [callbacks](#callbacks). TouchDesigner adds this one, in lower case |
 
 They take effect when the operator next cooks.
+
+### Playhead
+
+What the plugin is told about tempo and place, for those that keep to a beat.
+
+| Label | Name | Default | What it does |
+| --- | --- | --- | --- |
+| Custom Playhead | `Customplayhead` | Off | Off: the plugin follows TouchDesigner's timeline where the operator is, with its tempo, signature and Play. On: it runs by itself, with the values below |
+| Play | `Play` | On | Off: the playhead stands still |
+| Tempo (bpm) | `Tempo` | 120 | Quarter notes per minute, 1 to 999 |
+| Signature | `Signature1`, `Signature2` | 4, 4 | 3 and 4 are 3/4 |
+| Restart | `Restart` | pulse | Back to the start of the first bar |
+
+- Frame 1 of the timeline is the start of the first bar. When the timeline loops or is moved, so does the playhead.
+- In between it runs evenly, to the sample. A new tempo leaves the music where it is, as in a Beat CHOP.
+- The timeline's loop points are not passed on.
 
 ## Output and inputs
 
@@ -96,7 +113,7 @@ Swarm follows volume, pan and tuning.
 | `setParam(name, value, delay=0.0)` | `None` | Moves the parameter, knob and all. In its own range, not 0 to 1 |
 | `paramMod(name, amount, noteId=None, delay=0.0)` | `True`, or `False` if the note has ended | Adds `amount` to the parameter and leaves the parameter where it is. 0 takes it away. With a `noteId` it is for that note alone |
 
-Parameters go by name, and the first of that name is taken. A name the plugin does not have is a `KeyError`. `paramMod` raises `ValueError` where the plugin does not allow it.
+Parameters go by name, and the first of that name is taken. The `id` from `params()` does too, and is always one parameter. One the plugin does not have is a `KeyError`. `paramMod` raises `ValueError` where the plugin does not allow it.
 
 `params()` gives for each:
 
@@ -108,15 +125,19 @@ Parameters go by name, and the first of that name is taken. A name the plugin do
 | `modulatable` | can `paramMod` move it? |
 | `perNote` | can `paramMod` move it for one note? |
 | `readOnly` | is it only shown by the plugin? `setParam` then raises `ValueError` |
+| `hidden` | does the plugin want it left out of lists? |
+| `stepped` | does it have whole numbers only? |
+| `labels` | the names of its choices, from `min` up, where it is a list. Otherwise `None` |
 
 ### State
 
 | Method | Gives | Notes |
 | --- | --- | --- |
+| `pluginInfo()` | a `dict`: `id`, `name`, `version` | The plugin that is loaded. The `id` is the same in every version of it |
 | `saveState()` | `bytes` | Everything the plugin keeps. `RuntimeError` if it keeps nothing |
 | `loadState(state)` | `True`, or `False` if the plugin would not take it | Gives the plugin back what `saveState()` kept |
 
-A project does not bring the state back by itself ([why](design.md#what-the-prototype-showed-2026-12-16)). Keep it in a COMP's storage:
+A project does not bring the state back by itself ([why](design.md#what-the-prototype-showed-2026-12-16)). The [ClapPlugin COMP](#the-clapplugin-comp) keeps it. With the CHOP alone, use a COMP's storage:
 
 ```python
 # before the project is saved
@@ -144,6 +165,14 @@ def onNoteEnd(op, noteId, key, channel, seconds, voice):
 
 
 def onCustomEvent(op, space, type, data, seconds):
+	return
+
+
+def onParamValue(op, paramId, name, value, seconds):
+	return
+
+
+def onParamsChanged(op):
 	return
 ```
 
@@ -187,6 +216,16 @@ It is called after the cook's `onNoteEnd` calls. Swarm sends two: when two voice
 
 Where a plugin sends one in every block, keep only `data` in the callback and unpack it where it is used, such as in a Script CHOP. At 60 fps and 48 kHz a cook has two blocks, and only the last matters then.
 
+### onParamValue
+
+**When:** the plugin has moved a parameter by itself, such as a knob turned in its window. At most once a cook for each, with the last value. Not for `setParam`, and not for read-only parameters.
+
+### onParamsChanged
+
+**When:** any parameter may have another value, or the plugin has other parameters than before: after `loadState`, or a preset chosen in the plugin's window. `params()` has them all.
+
+Both come after the cook's other callbacks.
+
 ## Rules
 
 **When a plugin is there.** It loads in the operator's first cook, and the operator cooks only when something asks for its output. Until then the methods raise `RuntimeError`. In a project that has just opened this can take some frames, so do what it needs at the start in `onLoad`.
@@ -224,8 +263,9 @@ Where a plugin sends one in every block, keep only `data` in the callback and un
 | `latency` | the plugin's own, in samples. Not made up for |
 | `notes_sounding` | notes not ended yet, with those still waiting on their `delay` |
 | `note_ends` | note ends the plugin has sent since it loaded |
-| `notes_out`, `params_out` | notes and parameter changes the plugin has sent. Only counted so far |
+| `notes_out`, `params_out` | notes and parameter changes the plugin has sent. The notes are only counted so far |
 | `state_restored` | 1 if the plugin took its state back when it last loaded |
+| `playing`, `tempo`, `beats` | what the plugin was told at the start of the last cook. `beats` counts quarter notes |
 | `window_open` | 1 while the plugin's window is open |
 | `custom_events` | events of its own the plugin has sent since it loaded |
 | `state_entries` | for finding the fault in TouchDesigner: what it handed back from the project. -1: it did not ask |
@@ -235,10 +275,29 @@ Where a plugin sends one in every block, keep only `data` in the callback and un
 
 What a plugin shows and nobody may set, such as a meter or an LFO, comes after these channels, one for each: `param_` and its name in lower case, with `_` for everything that is not a letter or a digit. Swarm's **Filter LFO** is `param_filter_lfo`. The value is in the parameter's own range, as it is at the end of the cook, so there is one for each frame.
 
+## The ClapPlugin COMP
+
+`component/ClapPlugin.tox` has a CLAP Host CHOP inside, and adds what a CHOP cannot do: an operator in C++ has no way to add parameters after it has loaded.
+
+**Inputs** are those of the CHOP. **Outputs:** the sound, and the plugin's read-only parameters as channels.
+
+**Parameters:** the CHOP's own, on **CLAP** and **Playhead**, and then one for each of the plugin's, on a page for each of its groups.
+
+- A parameter's name is the plugin's in lower case with a capital first: **Filter LFO Rate** is `Filterlforate`. It stays the same from one session to the next. Where two would be the same, or it is one of the COMP's own, a number follows.
+- A list is a menu, an on and off a toggle, whole numbers an Int and everything else a Float, with the plugin's range and default.
+- They follow the plugin's window, a preset and `loadState`. One driven by an expression or an export stays with that, and the plugin follows it.
+- They set the knob. Modulation, which leaves it alone, goes through the inputs or `paramMod`, and does not show here.
+- `Clap.setParam` moves the plugin only. Set the COMP's parameter instead.
+- Another plugin has other parameters, and those of the last one go.
+
+**State:** kept in the COMP when the project is saved, and given back when it opens. Saving the COMP as a `.tox` keeps the parameters as they are, and the rest of the state as it was when the project was last saved.
+
+**Python:** `op('ClapPlugin').Clap` is the CHOP inside, with [all its methods](#python-methods).
+
+**Callbacks DAT:** a DAT of your own, with any of the [callbacks](#callbacks). `op` is the CHOP inside.
+
 ## Not there yet
 
-- the plugin's parameters as TouchDesigner parameters
-- a callback when a knob is turned in the plugin's window, or for notes it sends
-- custom events to the plugin, and tempo and transport
+- a callback for notes the plugin sends
+- custom events to the plugin
 - a menu of the plugins in a file
-- keeping the state in the project by itself

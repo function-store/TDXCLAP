@@ -6,6 +6,7 @@
 #include "CHOP_CPlusPlusBase.h"
 #include "ClapHost.h"
 #include "Inputs.h"
+#include "Playhead.h"
 
 #include <windows.h>
 
@@ -58,6 +59,7 @@ public:
 
     ClapHost host;
     double rate = 48000.0;
+    bool valuesOther = false; // loadState() has given the plugin other values
 
     //==========================================================================
     void getGeneralInfo (CHOP_GeneralInfo* g, const OP_Inputs*, void*) override
@@ -102,7 +104,7 @@ public:
 
         std::vector<const float*> in;
 
-        if (const auto* chop = inputs->getInputCHOP (0))
+        if (const auto* chop = inputs->getInputCHOP (0); chop != nullptr && chop->numChannels > 0) // an In CHOP without a wire has none
         {
             fitsInput = chop->numSamples == out->numSamples;
 
@@ -112,7 +114,8 @@ public:
         else
             fitsInput = true;
 
-        host.process (in.data(), (uint32_t) in.size(), out->channels, (uint32_t) out->numChannels, (uint32_t) out->numSamples);
+        transport = playhead.next (timeline (inputs), inputs->getParInt ("Customplayhead") == 0, out->numSamples, rate);
+        host.process (in.data(), (uint32_t) in.size(), out->channels, (uint32_t) out->numChannels, (uint32_t) out->numSamples, &transport);
 
         peak = 0.0f;
 
@@ -124,6 +127,7 @@ public:
         milliseconds = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - before).count();
         tellNoteEnds();
         tellCustomEvents();
+        tellParams();
     }
 
     void inputConnectorLabel (int index, OP_InputLabel* label, void*) override
@@ -181,6 +185,57 @@ public:
         display.page = page;
         display.help = "Open the plugin's own window, or bring it to the front.";
         m->appendPulse (display);
+
+        page = "Playhead";
+
+        OP_NumericParameter custom ("Customplayhead");
+        custom.label = "Custom Playhead";
+        custom.page = page;
+        custom.help = "Off: the plugin follows TouchDesigner's timeline, its tempo and its signature. On: it runs by itself, with the values below.";
+        m->appendToggle (custom);
+
+        OP_NumericParameter play ("Play");
+        play.label = "Play";
+        play.page = page;
+        play.help = "On: the custom playhead moves. Off: it stands still. The plugin makes sound either way.";
+        play.defaultValues[0] = 1;
+        m->appendToggle (play);
+
+        OP_NumericParameter tempo ("Tempo");
+        tempo.label = "Tempo (bpm)";
+        tempo.page = page;
+        tempo.help = "Quarter notes per minute. A change leaves the playhead where it is.";
+        tempo.defaultValues[0] = 120;
+        tempo.minValues[0] = 1;
+        tempo.maxValues[0] = 999;
+        tempo.clampMins[0] = tempo.clampMaxes[0] = true;
+        tempo.minSliders[0] = 40;
+        tempo.maxSliders[0] = 240;
+        m->appendFloat (tempo);
+
+        OP_NumericParameter signature ("Signature");
+        signature.label = "Signature";
+        signature.page = page;
+        signature.help = "Beats in a bar, and the note that is one beat: 3 and 4 for 3/4.";
+        signature.size = 2;
+
+        for (int i = 0; i < 2; ++i)
+        {
+            signature.defaultValues[i] = 4;
+            signature.minValues[i] = 1;
+            signature.maxValues[i] = 64;
+            signature.clampMins[i] = signature.clampMaxes[i] = true;
+            signature.minSliders[i] = 1;
+            signature.maxSliders[i] = 16;
+        }
+
+        m->appendInt (signature);
+
+        OP_NumericParameter restart ("Restart");
+        restart.label = "Restart";
+        restart.page = page;
+        restart.help = "Put the custom playhead back to the start of the first bar.";
+        m->appendPulse (restart);
     }
 
     void pulsePressed (const char* name, void*) override
@@ -189,6 +244,8 @@ public:
             wantsReload = true;
         else if (std::strcmp (name, "Displaygui") == 0)
             wantsWindow = true;
+        else if (std::strcmp (name, "Restart") == 0)
+            playhead.restart();
     }
 
     //==========================================================================
@@ -246,7 +303,7 @@ public:
     }
 
     // The plugin's read-only parameters come after the operator's own channels
-    static constexpr int kInfoChannels = 18;
+    static constexpr int kInfoChannels = 21;
     int32_t getNumInfoCHOPChans (void*) override { return kInfoChannels + (int32_t) host.readOnlyParams().size(); }
 
     // Filter LFO: param_filter_lfo
@@ -274,7 +331,8 @@ public:
             { "peak", peak }, { "milliseconds", milliseconds }, { "latency", host.latency() },
             { "note_ends", (double) s.noteEnds }, { "notes_out", (double) s.notesOut },
             { "notes_sounding", host.notesSounding() }, { "params_out", (double) s.paramsOut }, { "custom_events", (double) s.customOut }, { "state_restored", stateRestored },
-            { "window_open", host.windowHandle() != nullptr }, { "state_entries", stateEntries }, { "window_handle_given", node->mainWindowHandle != nullptr } };
+            { "window_open", host.windowHandle() != nullptr }, { "state_entries", stateEntries }, { "window_handle_given", node->mainWindowHandle != nullptr },
+            { "playing", transport.playing }, { "tempo", transport.tempo }, { "beats", transport.beats } };
 
         chan->name->setString (all[index].first);
         chan->value = (float) all[index].second;
@@ -297,11 +355,65 @@ private:
         return true;
     }
 
+    // TouchDesigner's timeline where this operator is, or the operator's own Playhead parameters
+    Playhead::Timeline timeline (const OP_Inputs* inputs)
+    {
+        const bool custom = inputs->getParInt ("Customplayhead") != 0;
+
+        for (const char* name : { "Play", "Tempo", "Signature", "Restart" })
+            inputs->enablePar (name, custom);
+
+        Playhead::Timeline t;
+
+        if (custom)
+        {
+            t.playing = inputs->getParInt ("Play") != 0;
+            t.tempo = inputs->getParDouble ("Tempo");
+            t.numerator = inputs->getParInt ("Signature", 0);
+            t.denominator = inputs->getParInt ("Signature", 1);
+            return t;
+        }
+
+        const auto* now = inputs->getTimeInfo();
+
+        if (now->rate > 0.0)
+        {
+            t.frame = 1.0 / now->rate;
+            t.seconds = (now->frame - 1.0) / now->rate; // the first frame is number 1
+        }
+
+        // The rest of it is there in Python only
+        auto* args = node->context->createArgumentsTuple (0, nullptr);
+        auto* time = args != nullptr ? PyObject_GetAttrString (PyTuple_GET_ITEM (args, 0), "time") : nullptr;
+
+        auto read = [&] (const char* name, double otherwise)
+        {
+            auto* given = time != nullptr ? PyObject_GetAttrString (time, name) : nullptr;
+            const double v = given != nullptr ? PyFloat_AsDouble (given) : otherwise;
+            Py_XDECREF (given);
+
+            if (PyErr_Occurred() == nullptr)
+                return v;
+
+            PyErr_Clear();
+            return otherwise;
+        };
+
+        t.playing = read ("play", 1.0) != 0.0;
+        t.tempo = read ("tempo", 120.0);
+        t.numerator = (int) read ("signature1", 4.0);
+        t.denominator = (int) read ("signature2", 4.0);
+        Py_XDECREF (time);
+        Py_XDECREF (args);
+        PyErr_Clear();
+        return t;
+    }
+
     static Table table (const OP_CHOPInput* chop)
     {
         Table t;
 
-        if (chop != nullptr)
+        if (chop != nullptr && chop->numChannels > 0)
         {
             t.samples = chop->numSamples;
 
@@ -360,6 +472,28 @@ private:
             PyTuple_SET_ITEM (args, 4, PyFloat_FromDouble ((double) e.offset / rate));
             call ("onCustomEvent", args);
         }
+    }
+
+    // onParamValue() in the Callbacks DAT, once for each parameter the plugin has moved. onParamsChanged() when it does not say which
+    void tellParams()
+    {
+        const bool others = host.takeParamsChanged();
+        const auto changes = host.takeParamChanges();
+
+        if (std::exchange (valuesOther, false) || others)
+            call ("onParamsChanged", node->context->createArgumentsTuple (0, nullptr));
+
+        for (const auto& m : changes)
+            for (const auto& p : std::vector<ClapHost::Param> (host.knownParams())) // a copy: the callback may do anything
+                if (p.id == m.id)
+                {
+                    auto* args = node->context->createArgumentsTuple (4, nullptr);
+                    PyTuple_SET_ITEM (args, 1, PyLong_FromUnsignedLong (p.id));
+                    PyTuple_SET_ITEM (args, 2, PyUnicode_DecodeUTF8 (p.name.data(), (Py_ssize_t) p.name.size(), "replace"));
+                    PyTuple_SET_ITEM (args, 3, PyFloat_FromDouble (m.value));
+                    PyTuple_SET_ITEM (args, 4, PyFloat_FromDouble ((double) m.offset / rate));
+                    call ("onParamValue", args);
+                }
     }
 
     void keepState()
@@ -424,6 +558,8 @@ private:
     Source source;
     VoiceInput voiceInput;
     ModulationInput modulationInput;
+    Playhead playhead;
+    ClapHost::Transport transport;
     bool wantsReload = false, wantsWindow = false, fitsInput = true, stateRestored = false, hasLoaded = false;
     std::string error, windowError, stateOf;
     std::vector<char> state;
@@ -456,6 +592,24 @@ namespace
     }
 
     int64_t samples (const ClapCHOP& c, double seconds) { return (int64_t) std::llround (seconds * c.rate); }
+
+    // A parameter by its name, the first that has it, or by its id. nullptr with a Python error set if there is none
+    const ClapHost::Param* findParam (ClapCHOP& c, PyObject* which)
+    {
+        const bool byId = PyLong_Check (which);
+        const auto id = byId ? PyLong_AsUnsignedLong (which) : 0ul;
+        const char* name = byId ? "" : PyUnicode_AsUTF8 (which);
+
+        if (name == nullptr || PyErr_Occurred() != nullptr)
+            return nullptr;
+
+        for (auto& p : c.host.knownParams())
+            if (byId ? p.id == id : p.name == name)
+                return &p;
+
+        PyErr_Format (PyExc_KeyError, "The plugin has no parameter %R", which);
+        return nullptr;
+    }
 
     PyObject* noteOn (PyObject* self, PyObject* args, PyObject* kw)
     {
@@ -537,38 +691,33 @@ namespace
     PyObject* setParam (PyObject* self, PyObject* args, PyObject* kw)
     {
         static const char* names[] = { "name", "value", "delay", nullptr };
-        const char* name = nullptr;
+        PyObject* which = nullptr;
         double value = 0.0, delay = 0.0;
 
-        if (! PyArg_ParseTupleAndKeywords (args, kw, "sd|d", const_cast<char**> (names), &name, &value, &delay))
+        if (! PyArg_ParseTupleAndKeywords (args, kw, "Od|d", const_cast<char**> (names), &which, &value, &delay))
             return nullptr;
 
         auto* c = loadedChop (self);
+        const auto* p = c != nullptr ? findParam (*c, which) : nullptr;
 
-        if (c == nullptr)
+        if (p == nullptr)
             return nullptr;
 
-        for (auto& p : c->host.params())
-            if (p.name == name)
-            {
-                if ((p.flags & CLAP_PARAM_IS_READONLY) != 0)
-                    return PyErr_Format (PyExc_ValueError, "%s is read-only", name);
+        if ((p->flags & CLAP_PARAM_IS_READONLY) != 0)
+            return PyErr_Format (PyExc_ValueError, "%s is read-only", p->name.c_str());
 
-                c->host.setParam (p.id, value, samples (*c, delay));
-                Py_RETURN_NONE;
-            }
-
-        return PyErr_Format (PyExc_KeyError, "The plugin has no parameter called %s", name);
+        c->host.setParam (p->id, value, samples (*c, delay));
+        Py_RETURN_NONE;
     }
 
     PyObject* paramMod (PyObject* self, PyObject* args, PyObject* kw)
     {
         static const char* names[] = { "name", "amount", "noteId", "delay", nullptr };
-        const char* name = nullptr;
+        PyObject* which = nullptr;
         double amount = 0.0, delay = 0.0;
         PyObject* note = Py_None;
 
-        if (! PyArg_ParseTupleAndKeywords (args, kw, "sd|Od", const_cast<char**> (names), &name, &amount, &note, &delay))
+        if (! PyArg_ParseTupleAndKeywords (args, kw, "Od|Od", const_cast<char**> (names), &which, &amount, &note, &delay))
             return nullptr;
 
         const bool forOne = note != Py_None;
@@ -585,16 +734,15 @@ namespace
         if (forOne && noteId < 0)
             return PyErr_Format (PyExc_ValueError, "No such note: %ld", noteId);
 
-        for (auto& p : c->host.params())
-            if (p.name == name)
-            {
-                if ((p.flags & (forOne ? CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID : CLAP_PARAM_IS_MODULATABLE)) == 0)
-                    return PyErr_Format (PyExc_ValueError, forOne ? "%s cannot be modulated for one note" : "%s cannot be modulated", name);
+        const auto* p = findParam (*c, which);
 
-                return PyBool_FromLong (c->host.paramMod (p.id, amount, (int32_t) noteId, samples (*c, delay)));
-            }
+        if (p == nullptr)
+            return nullptr;
 
-        return PyErr_Format (PyExc_KeyError, "The plugin has no parameter called %s", name);
+        if ((p->flags & (forOne ? CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID : CLAP_PARAM_IS_MODULATABLE)) == 0)
+            return PyErr_Format (PyExc_ValueError, forOne ? "%s cannot be modulated for one note" : "%s cannot be modulated", p->name.c_str());
+
+        return PyBool_FromLong (c->host.paramMod (p->id, amount, (int32_t) noteId, samples (*c, delay)));
     }
 
     PyObject* saveState (PyObject* self, PyObject*)
@@ -622,7 +770,12 @@ namespace
         auto* c = loadedChop (self);
         const std::vector<char> bytes (static_cast<const char*> (data.buf), static_cast<const char*> (data.buf) + data.len);
         PyBuffer_Release (&data);
-        return c != nullptr ? PyBool_FromLong (c->host.loadState (bytes)) : nullptr;
+
+        if (c == nullptr)
+            return nullptr;
+
+        c->valuesOther = c->host.loadState (bytes);
+        return PyBool_FromLong (c->valuesOther);
     }
 
     PyObject* params (PyObject* self, PyObject*)
@@ -632,15 +785,34 @@ namespace
         if (c == nullptr)
             return nullptr;
 
+        auto flag = [] (bool on) { return on ? Py_True : Py_False; };
         auto* list = PyList_New (0);
 
         for (auto& p : c->host.params())
         {
-            auto* d = Py_BuildValue ("{s:I,s:s,s:s,s:d,s:d,s:d,s:d,s:O,s:O,s:O}", "id", p.id, "name", p.name.c_str(), "module", p.module.c_str(),
+            // One that chooses from a list names its choices, unless there are very many
+            auto* labels = Py_NewRef (Py_None);
+
+            if ((p.flags & CLAP_PARAM_IS_ENUM) != 0 && p.max - p.min < 1000.0)
+            {
+                Py_SETREF (labels, PyList_New (0));
+
+                for (double v = p.min; v <= p.max; v += 1.0)
+                {
+                    const auto text = c->host.paramText (p.id, v);
+                    auto* s = PyUnicode_DecodeUTF8 (text.data(), (Py_ssize_t) text.size(), "replace");
+                    PyList_Append (labels, s);
+                    Py_DECREF (s);
+                }
+            }
+
+            auto* d = Py_BuildValue ("{s:I,s:s,s:s,s:d,s:d,s:d,s:d,s:O,s:O,s:O,s:O,s:O,s:N}", "id", p.id, "name", p.name.c_str(), "module", p.module.c_str(),
                                      "min", p.min, "max", p.max, "default", p.def, "value", p.value,
-                                     "modulatable", (p.flags & CLAP_PARAM_IS_MODULATABLE) != 0 ? Py_True : Py_False,
-                                     "readOnly", (p.flags & CLAP_PARAM_IS_READONLY) != 0 ? Py_True : Py_False,
-                                     "perNote", (p.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID) != 0 ? Py_True : Py_False);
+                                     "modulatable", flag ((p.flags & CLAP_PARAM_IS_MODULATABLE) != 0),
+                                     "perNote", flag ((p.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID) != 0),
+                                     "readOnly", flag ((p.flags & CLAP_PARAM_IS_READONLY) != 0),
+                                     "hidden", flag ((p.flags & CLAP_PARAM_IS_HIDDEN) != 0),
+                                     "stepped", flag ((p.flags & CLAP_PARAM_IS_STEPPED) != 0), "labels", labels);
 
             if (d == nullptr || PyList_Append (list, d) != 0)
             {
@@ -655,17 +827,24 @@ namespace
         return list;
     }
 
+    PyObject* pluginInfo (PyObject* self, PyObject*)
+    {
+        auto* c = loadedChop (self);
+        return c != nullptr ? Py_BuildValue ("{s:s,s:s,s:s}", "id", c->host.id().c_str(), "name", c->host.name().c_str(), "version", c->host.version().c_str()) : nullptr;
+    }
+
     PyMethodDef methods[] = {
         { "noteOn", (PyCFunction) (void*) noteOn, METH_VARARGS | METH_KEYWORDS, "noteOn(key, velocity=1.0, channel=0, delay=0.0) -> noteId. delay is in seconds from the start of the next cook's audio." },
         { "noteOff", (PyCFunction) (void*) noteOff, METH_VARARGS | METH_KEYWORDS, "noteOff(noteId, delay=0.0) -> bool. False when no such note is held." },
         { "voiceOf", voiceOf, METH_O, "voiceOf(noteId) -> int or None. The note's Id in the Voices input. None for a note from noteOn(), or one that has ended." },
         { "panic", panic, METH_NOARGS, "panic(). Every note ends at once, without its release." },
         { "noteExpression", (PyCFunction) (void*) noteExpression, METH_VARARGS | METH_KEYWORDS, "noteExpression(noteId, expression, value, delay=0.0) -> bool. expression: volume, pan, tuning (semitones), vibrato, expression, brightness, pressure." },
-        { "setParam", (PyCFunction) (void*) setParam, METH_VARARGS | METH_KEYWORDS, "setParam(name, value, delay=0.0). In the parameter's own range, as params() gives it." },
+        { "setParam", (PyCFunction) (void*) setParam, METH_VARARGS | METH_KEYWORDS, "setParam(name, value, delay=0.0). name: the parameter's name, or its id. In the parameter's own range, as params() gives it." },
         { "paramMod", (PyCFunction) (void*) paramMod, METH_VARARGS | METH_KEYWORDS, "paramMod(name, amount, noteId=None, delay=0.0) -> bool. Adds amount to the parameter and leaves the parameter where it is; 0 takes it away. With a noteId it is for that note alone, also while it fades. False when the note has ended." },
         { "saveState", saveState, METH_NOARGS, "saveState() -> bytes. Everything the plugin is, for loadState()." },
         { "loadState", loadState, METH_VARARGS, "loadState(bytes) -> bool. False when the plugin would not take it." },
-        { "params", params, METH_NOARGS, "params() -> list of dicts: id, name, module, min, max, default, value, modulatable, perNote, readOnly." },
+        { "params", params, METH_NOARGS, "params() -> list of dicts: id, name, module, min, max, default, value, modulatable, perNote, readOnly, hidden, stepped, labels." },
+        { "pluginInfo", pluginInfo, METH_NOARGS, "pluginInfo() -> dict: id, name, version." },
         { nullptr, nullptr, 0, nullptr } };
 
     const char* callbacks =
@@ -692,6 +871,15 @@ namespace
         "	# type - the event's number in that space\n"
         "	# data - bytes, for struct.unpack()\n"
         "	# seconds - where in this cook's audio it happened\n"
+        "	return\n"
+        "\n"
+        "def onParamValue(op, paramId, name, value, seconds):\n"
+        "	# The plugin has moved a parameter, such as a knob turned in its window. Not called for setParam().\n"
+        "	return\n"
+        "\n"
+        "def onParamsChanged(op):\n"
+        "	# Any of the parameters may be others now, or have other values: after loadState(), or a preset chosen in the\n"
+        "	# plugin's window. params() has them.\n"
         "	return\n";
 }
 

@@ -7,6 +7,7 @@
 //  - It has voices the host never asked for: short grains that scatter from each note. One event in each block tells
 //    the host about all of them: see GrainsEvent.
 //  - One slow oscillator (LFO) moves the low-pass filter of every voice. The read-only parameter Filter LFO says where it is.
+//    It runs free, or keeps to the host's beat.
 //
 // Its window shows each voice as a spark: across is its pan, up its pitch, size its level, colour its brightness.
 #include <clap/clap.h>
@@ -30,7 +31,7 @@ namespace
     constexpr int kVoices = 256, kGrains = 128;
     constexpr double kTwoPi = 6.283185307179586;
 
-    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, LfoRate, LfoDepth, GrainRate, GrainSize, GrainSpread, kParams };
+    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, LfoRate, LfoDepth, GrainRate, GrainSize, GrainSpread, LfoSync, kParams };
     constexpr int kVoiceParams = 4; // the first four can be modulated, one voice at a time too
 
     struct ParamSpec { const char* name; double min, max, def; const char* unit; };
@@ -40,7 +41,12 @@ namespace
         { "Pitch", -24.0, 24.0, 0.0, "st" }, { "Pan", -1.0, 1.0, 0.0, "" },        { "Brightness", 0.0, 1.0, 0.45, "" },
         { "Level", 0.0, 1.0, 0.7, "" },      { "Attack", 0.001, 2.0, 0.005, "s" }, { "Release", 0.01, 8.0, 0.4, "s" },
         { "Filter LFO Rate", 0.05, 8.0, 0.4, "Hz" }, { "Filter LFO Depth", 0.0, 4.0, 0.0, "oct" },
-        { "Grains", 0.0, 20.0, 0.0, "/s" },  { "Grain Size", 0.02, 2.0, 0.35, "s" },   { "Grain Spread", 0.0, 1.0, 0.5, "" } };
+        { "Grains", 0.0, 20.0, 0.0, "/s" },  { "Grain Size", 0.02, 2.0, 0.35, "s" },   { "Grain Spread", 0.0, 1.0, 0.5, "" },
+        { "Filter LFO Sync", 0.0, 6.0, 0.0, "" } };
+
+    // Filter LFO Sync: how long one turn of the LFO is. Off: as Filter LFO Rate says
+    struct Length { const char* name; double bars, beats; }; // a beat is a quarter note
+    constexpr Length kLengths[] = { { "Off", 0, 0 }, { "4 bars", 4, 0 }, { "2 bars", 2, 0 }, { "1 bar", 1, 0 }, { "1/2", 0, 2 }, { "1/4", 0, 1 }, { "1/8", 0, 0.5 } };
 
     constexpr double kFilterOctaves = 7.5; // the low-pass filter's reach, from Brightness 0 to 1
 
@@ -180,7 +186,10 @@ public:
             }
 
             if (p->audio_outputs_count > 0 && until > at)
+            {
+                keepTime (p->transport, at);
                 render (p->audio_outputs[0].data32, at, until);
+            }
 
             at = until;
         }
@@ -251,7 +260,7 @@ public:
                 const int i = (int) x.param_id - 1;
 
                 if (i >= 0 && i < kParams && x.note_id < 0 && x.key < 0 && x.channel < 0)
-                    values[i] = std::clamp (x.value, kSpecs[i].min, kSpecs[i].max);
+                    values[i] = stepped (i, std::clamp (x.value, kSpecs[i].min, kSpecs[i].max));
 
                 break;
             }
@@ -366,6 +375,31 @@ public:
 
     double lfo() const { return lfoNow; }
 
+    // The LFO's speed, and with a beat to keep to, its place `at` samples into the block. With the host standing still it runs on
+    void keepTime (const clap_event_transport_t* t, uint32_t at)
+    {
+        const auto& length = kLengths[(int) values[LfoSync]];
+        const bool timed = t != nullptr && (t->flags & CLAP_TRANSPORT_HAS_TEMPO) != 0 && t->tempo > 0.0;
+        double beats = length.beats;
+
+        if (length.bars > 0.0)
+            beats = length.bars * (timed && (t->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) != 0 && t->tsig_denom > 0 ? 4.0 * t->tsig_num / t->tsig_denom : 4.0);
+
+        if (! timed || beats <= 0.0)
+        {
+            lfoHz = values[LfoRate];
+            return;
+        }
+
+        lfoHz = t->tempo / 60.0 / beats;
+
+        if ((t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0 && (t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0)
+        {
+            const double turns = (double) t->song_pos_beats / (double) CLAP_BEATTIME_FACTOR / beats + at / rate * lfoHz;
+            lfoPhase = turns - std::floor (turns);
+        }
+    }
+
     // The read-only parameter, once a block. Sent last, at the block's last sample, so that it keeps to the order of time
     void sendLfo (const clap_output_events_t* out, uint32_t time)
     {
@@ -433,7 +467,7 @@ public:
             d.values[i] = kSpecs[i].def;
 
         for (int i = 0; i < kParams; ++i)
-            if (std::isfinite (d.values[i])) values[i] = std::clamp (d.values[i], kSpecs[i].min, kSpecs[i].max);
+            if (std::isfinite (d.values[i])) values[i] = stepped (i, std::clamp (d.values[i], kSpecs[i].min, kSpecs[i].max));
 
         return true;
     }
@@ -545,7 +579,7 @@ private:
         const double attack = 1.0 / (values[Attack] * rate);
         const double release = std::pow (0.001, 1.0 / (values[Release] * rate)); // Release is the time to -60 dB
         const double follow = 1.0 - std::exp (-1.0 / (0.004 * rate));
-        const double lfoStep = values[LfoRate] / rate, lfoDepth = values[LfoDepth]; // the same for every voice
+        const double lfoStep = lfoHz / rate, lfoDepth = values[LfoDepth]; // the same for every voice
         constexpr uint32_t step = 16; // samples from one pitch, filter and gain to the next
 
         for (auto& v : voices)
@@ -721,9 +755,12 @@ private:
         return kSpecs[i].min + n * (kSpecs[i].max - kSpecs[i].min);
     }
 
+    // Filter LFO Sync has whole numbers only
+    static double stepped (int i, double v) { return i == LfoSync ? std::round (v) : v; }
+
     void setFromGui (int i, double v)
     {
-        values[i] = v;
+        values[i] = stepped (i, v);
         changedByGui[i] = true;
 
         if (const auto* p = static_cast<const clap_host_params_t*> (host->get_extension (host, CLAP_EXT_PARAMS)))
@@ -796,7 +833,8 @@ private:
             SetTextColor (dc, RGB (150, 160, 185));
             swprintf (text, 64, L"%hs", kSpecs[i].name);
             DrawTextW (dc, text, -1, &label, DT_LEFT | DT_SINGLELINE);
-            swprintf (text, 64, i == Pitch ? L"%+.1f %hs" : i < kVoiceParams ? L"%.2f%hs" : L"%.3g %hs", (double) values[i], kSpecs[i].unit);
+            if (i == LfoSync) swprintf (text, 64, L"%hs", kLengths[(int) values[i]].name);
+            else swprintf (text, 64, i == Pitch ? L"%+.1f %hs" : i < kVoiceParams ? L"%.2f%hs" : L"%.3g %hs", (double) values[i], kSpecs[i].unit);
             DrawTextW (dc, text, -1, &label, DT_RIGHT | DT_SINGLELINE);
         }
 
@@ -926,7 +964,7 @@ private:
     bool grainsTold = false;
     uint64_t seed = 0x9e3779b97f4a7c15ull;
     uint64_t ages = 0;
-    double lfoPhase = 0.0;
+    double lfoPhase = 0.0, lfoHz = kSpecs[LfoRate].def;
     std::atomic<double> lfoNow { 0.0 };
     uint16_t space = UINT16_MAX; // the number the host gave kSpace
 
@@ -1004,8 +1042,10 @@ namespace
             if (i < kVoiceParams)
                 info->flags |= CLAP_PARAM_IS_MODULATABLE | CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID | CLAP_PARAM_IS_MODULATABLE_PER_KEY
                              | CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL | CLAP_PARAM_IS_MODULATABLE_PER_PORT;
+            if (i == LfoSync)
+                info->flags |= CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM;
             copyText (info->name, kSpecs[i].name);
-            copyText (info->module, i < kVoiceParams ? "Voice" : i < LfoRate ? "Envelope" : i < GrainRate ? "Filter LFO" : "Grains");
+            copyText (info->module, i < kVoiceParams ? "Voice" : i < LfoRate ? "Envelope" : i < GrainRate || i == LfoSync ? "Filter LFO" : "Grains");
             info->min_value = kSpecs[i].min;
             info->max_value = kSpecs[i].max;
             info->default_value = kSpecs[i].def;
@@ -1021,12 +1061,26 @@ namespace
         [] (const clap_plugin_t*, clap_id id, double v, char* text, uint32_t size)
         {
             if (id != kLfoId && (id < 1 || id > kParams)) return false;
+            if (id == LfoSync + 1)
+            {
+                std::snprintf (text, size, "%s", kLengths[(int) std::clamp (std::round (v), 0.0, kSpecs[LfoSync].max)].name);
+                return true;
+            }
+
             const auto* unit = id == kLfoId ? "oct" : kSpecs[id - 1].unit;
             std::snprintf (text, size, *unit != 0 ? "%.3g %s" : "%.3g", v, unit);
             return true;
         },
         [] (const clap_plugin_t*, clap_id id, const char* text, double* v)
         {
+            if (id == LfoSync + 1)
+            {
+                for (int i = 0; i <= (int) kSpecs[LfoSync].max; ++i)
+                    if (std::strcmp (text, kLengths[i].name) == 0) { *v = i; return true; }
+
+                return false;
+            }
+
             char* end = nullptr;
             *v = std::strtod (text, &end);
             return id >= 1 && id <= kParams && end != text;
@@ -1087,7 +1141,7 @@ namespace
 
     const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
 
-    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.3.0",
+    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.4.0",
                                                 "A voice for every particle: the example instrument of TDXCLAP", features };
 
     const clap_plugin_factory_t factory {

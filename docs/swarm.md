@@ -21,6 +21,7 @@ Each voice is a saw through a low-pass filter.
 | `Release` | 0.01 to 8 s | 0.4 | Until the note is 60 dB down. Then it has ended |
 | `Filter LFO Rate` | 0.05 to 8 Hz | 0.4 | One LFO for every voice |
 | `Filter LFO Depth` | 0 to 4 octaves | 0 | How far it moves the filter, each way |
+| `Filter LFO Sync` | Off, 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8 | Off | How long one turn of the LFO is, in time with the host. Off: as Filter LFO Rate says |
 | `Grains` | 0 to 20 a second | 0 | Short grains each voice scatters, on its note or a fifth or octave above, two octaves at most |
 | `Grain Size` | 0.02 to 2 s | 0.35 | How long each lasts |
 | `Grain Spread` | 0 to 1 | 0.5 | How far grains land from their note's pan, and drift |

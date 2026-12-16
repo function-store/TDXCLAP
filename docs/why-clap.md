@@ -20,7 +20,7 @@ The Audio VST CHOP already has audio, the plugin's window, its parameters, its s
 | **The end of a sound** | A note-off says when the release starts, and nothing says when it is over | The plugin says when a note has gone silent, so a visual can live as long as its sound | Works |
 | **Modulation that leaves the knob alone** | Automation moves the knob, and the preset with it | TouchDesigner pushes a parameter away from its setting. Take the push away and the sound is back | Works, from a channel or from Python |
 | **Events of the plugin's own** | Only what fits in MIDI | The plugin says what happens inside it, in a form of its own: two voices coming into tune, or a table of every voice it plays by itself, with whatever qualities they have | Works, as a callback. Needs plugins that send them |
-| **Pages and presets** | Program changes, by number | Parameter pages laid out by the plugin's maker, and a list of presets to search | Not built |
+| **Pages and presets** | Program changes, by number | Parameter pages laid out by the plugin's maker, and a list of presets to search | Pages by the plugin's groups, in a COMP. No presets |
 
 **To be fair to VST3**, going by [Steinberg's headers](https://github.com/steinbergmedia/vst3_pluginterfaces/tree/master/vst):
 

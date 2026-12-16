@@ -6,12 +6,12 @@
 
 ![Particles bouncing off coloured pads, each with a voice of its own](docs/demo.jpg)
 
-A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11). It has no transport or parameter page yet.
+A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11).
 
 | Page | What is in it |
 | --- | --- |
 | [docs/why-clap.md](docs/why-clap.md) | what CLAP would bring to TouchDesigner, on one page |
-| [docs/interface.md](docs/interface.md) | the operator's parameters, inputs, Python methods and callbacks |
+| [docs/interface.md](docs/interface.md) | the operator's parameters, inputs, Python methods and callbacks, and the COMP |
 | [docs/swarm.md](docs/swarm.md) | Swarm, the example instrument: its parameters and the events it sends |
 | [docs/design.md](docs/design.md) | how a host should work, how this one is built and what testing it showed |
 
@@ -25,7 +25,7 @@ MIDI has the first for about 15 notes (MPE), and the other two not at all. [More
 
 ## Download
 
-Get `TDXCLAP-0.1.0-windows.zip` from the [releases](https://github.com/function-store/TDXCLAP/releases), unpack it and open `SwarmDemo.toe`. It holds the demo, the operator and Swarm, and needs nothing but TouchDesigner.
+Get the newest zip from the [releases](https://github.com/function-store/TDXCLAP/releases), unpack it and open `SwarmDemo.toe`. It holds the demo, the operator, the COMP and Swarm, and needs nothing but TouchDesigner.
 
 **In a project of your own:** copy `ClapCHOP.dll` into a `Plugins` folder beside the `.toe`. TouchDesigner asks before it loads a new plugin. The DLL cannot be replaced while a TouchDesigner that has loaded it is open.
 
@@ -69,6 +69,15 @@ Inside `SwarmDemo` are three parts, wired together:
 
 ## Use
 
+There are two ways, and both can be in one project:
+
+| Use | When |
+| --- | --- |
+| **CLAP Host**, the CHOP | It is complete by itself: audio, notes, modulation, transport and callbacks |
+| **ClapPlugin**, a COMP around it | You also want the plugin's parameters as custom parameters, and its settings saved with the project |
+
+### The CHOP
+
 Put down a **CLAP Host** CHOP, set **File** to the `.clap`, and wire it to an Audio Device Out CHOP at the same sample rate. It cooks only when something asks for its output. **Display Plugin GUI** opens the plugin's own window; the plugin runs without it too.
 
 **From channels**, without a script:
@@ -108,9 +117,15 @@ def onCustomEvent(op, space, type, data, seconds):
 	return  # something of the plugin's own
 ```
 
+**Tempo:** the plugin follows TouchDesigner's timeline, with its tempo and signature, or runs by itself with **Custom Playhead**.
+
 A value the plugin shows as a read-only parameter, such as an LFO, is a channel of the Info CHOP, for example `param_filter_lfo`.
 
-**A project does not bring the plugin's state back by itself.** TouchDesigner saves it but does not hand it back on opening. [Keep it in a COMP's storage](docs/interface.md#state) until that works.
+**A project does not bring the plugin's state back by itself.** TouchDesigner saves it but does not hand it back on opening. The COMP takes care of that. With the CHOP alone, [keep it in a COMP's storage](docs/interface.md#state).
+
+### The COMP
+
+Drag `component/ClapPlugin.tox` into the network and set **File**. The plugin's parameters appear as custom parameters, on pages named after its groups. They can be driven, exported and bound like any other, and they follow the knobs in the plugin's window. The inputs are those of the CHOP, and so are the methods: `op('ClapPlugin').Clap.noteOn(60)`.
 
 The rest is in **[docs/interface.md](docs/interface.md)**.
 
@@ -136,8 +151,10 @@ The rest is in **[docs/interface.md](docs/interface.md)**.
 | --- | --- |
 | `src/ClapHost` | the host. Knows nothing of TouchDesigner |
 | `src/Inputs` | turns the Voices and Modulation tables into notes and modulation. Knows nothing of TouchDesigner either |
+| `src/Playhead` | where the music is: follows the timeline to the sample, or runs by itself |
 | `src/PluginWindow` | the window a plugin's interface sits in |
 | `src/ClapCHOP.cpp` | the operator and its Python methods |
+| `component/ClapPlugin.tox` | the COMP. Its scripts are beside it, and inside it too |
 | `example/Swarm.cpp` | the example instrument, in one file, built as `Swarm.clap` |
 | `demo/SwarmDemo.toe` | the demo. Its scripts and shaders are in the folders beside it, which it reads when they change |
 | `test/HostCheck.cpp` | checks the host on Swarm without TouchDesigner: `ClapHostCheck.exe`. Its window opens and closes by itself, and is pictured in `window.bmp` |

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -23,6 +24,28 @@ namespace
     }
 
     std::string orEmpty (const char* s) { return s != nullptr ? s : ""; }
+
+    // CLAP's form of it, `later` seconds on
+    clap_event_transport_t placeAt (const ClapHost::Transport& t, double later)
+    {
+        if (! t.playing)
+            later = 0.0;
+
+        const double beats = t.beats + later * t.tempo / 60.0, bar = 4.0 * t.numerator / t.denominator; // in quarter notes
+        const double number = std::floor (beats / bar);
+        clap_event_transport_t e {};
+        e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };
+        e.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
+                | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | (t.playing ? CLAP_TRANSPORT_IS_PLAYING : 0);
+        e.song_pos_beats = std::llround (beats * (double) CLAP_BEATTIME_FACTOR);
+        e.song_pos_seconds = std::llround ((t.seconds + later) * (double) CLAP_SECTIME_FACTOR);
+        e.tempo = t.tempo;
+        e.bar_start = std::llround (number * bar * (double) CLAP_BEATTIME_FACTOR);
+        e.bar_number = (int32_t) number;
+        e.tsig_num = (uint16_t) t.numerator;
+        e.tsig_denom = (uint16_t) t.denominator;
+        return e;
+    }
 }
 
 //==============================================================================
@@ -145,7 +168,7 @@ ClapHost::ClapHost()
     host.name = "TDXCLAP";
     host.vendor = "Function Store";
     host.url = "";
-    host.version = "0.1.0";
+    host.version = "0.2.0";
     host.get_extension = getExtension;
     host.request_restart  = [] (const clap_host_t* h) { self (h).wantsRestart = true; };
     host.request_process  = [] (const clap_host_t*) {}; // it is processed all the time
@@ -161,7 +184,7 @@ const void* CLAP_ABI ClapHost::getExtension (const clap_host_t*, const char* id)
         [] (const clap_host_t* h) { return self (h).inProcess && GetCurrentThreadId() == self (h).mainThread; } };
 
     static const clap_host_params_t hostParams {
-        [] (const clap_host_t* h, clap_param_rescan_flags) { self (h).readOnlyKnown = false; }, // params() always asks the plugin
+        [] (const clap_host_t* h, clap_param_rescan_flags) { self (h).paramsKnown = false; self (h).paramsOther = true; },
         [] (const clap_host_t*, clap_id, clap_param_clear_flags) {},
         [] (const clap_host_t*) {} };                        // process() comes every cook
 
@@ -266,8 +289,10 @@ void ClapHost::unload()
     module.reset(); // after the plugin: this may unload its code
     queue.clear();
     custom.clear();
+    moved.clear();
+    known.clear();
     readOnly.clear();
-    readOnlyKnown = false;
+    paramsKnown = paramsOther = false;
     inPorts.clear();
     outPorts.clear();
     inBuffers.clear();
@@ -481,6 +506,28 @@ int32_t ClapHost::noteOn (int key, double velocity, int channel, int64_t delay, 
 
 std::vector<ClapHost::CustomEvent> ClapHost::takeCustomEvents() { return std::exchange (custom, {}); }
 
+std::vector<ClapHost::ParamChange> ClapHost::takeParamChanges()
+{
+    auto all = std::exchange (moved, {});
+
+    if (! all.empty())
+        for (auto& p : readOnlyParams())
+            all.erase (std::remove_if (all.begin(), all.end(), [&] (auto& m) { return m.id == p.id; }), all.end());
+
+    return all;
+}
+
+void ClapHost::paramMoved (const clap_event_param_value_t& e, int64_t offset)
+{
+    if (e.note_id >= 0 || e.key >= 0 || e.channel >= 0)
+        return; // for one note: the parameter itself is where it was
+
+    for (auto& m : moved)
+        if (m.id == e.param_id) { m.value = e.value; m.offset = offset; return; }
+
+    moved.push_back ({ e.param_id, e.value, offset });
+}
+
 void ClapHost::customEvent (const clap_event_header_t& e, int64_t offset)
 {
     if (e.space_id > spaces.size() || e.size < sizeof (e))
@@ -565,7 +612,8 @@ bool ClapHost::paramMod (clap_id paramId, double amount, int32_t noteId, int64_t
     return true;
 }
 
-void ClapHost::process (const float* const* in, uint32_t numIn, float* const* out, uint32_t numOut, uint32_t numSamples)
+void ClapHost::process (const float* const* in, uint32_t numIn, float* const* out, uint32_t numOut, uint32_t numSamples,
+                        const Transport* transport)
 {
     for (uint32_t c = 0; c < numOut; ++c)
         std::fill_n (out[c], numSamples, 0.0f);
@@ -620,7 +668,7 @@ void ClapHost::process (const float* const* in, uint32_t numIn, float* const* ou
                 if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)  { ++s.customOut; o.host.customEvent (*e, (int64_t) o.start + e->time); }
                 else if (e->type == CLAP_EVENT_NOTE_END)      { ++s.noteEnds; o.host.noteEnded (*reinterpret_cast<const clap_event_note_t*> (e), (int64_t) o.start + e->time); }
                 else if (e->type == CLAP_EVENT_NOTE_ON)       ++s.notesOut;
-                else if (e->type == CLAP_EVENT_PARAM_VALUE)   ++s.paramsOut;
+                else if (e->type == CLAP_EVENT_PARAM_VALUE)   { ++s.paramsOut; o.host.paramMoved (*reinterpret_cast<const clap_event_param_value_t*> (e), (int64_t) o.start + e->time); }
                 else                                          ++s.otherOut;
 
                 return true;
@@ -629,7 +677,8 @@ void ClapHost::process (const float* const* in, uint32_t numIn, float* const* ou
         clap_process_t p {};
         p.steady_time = position;
         p.frames_count = n;
-        p.transport = nullptr; // running free, for now
+        const auto place = transport != nullptr ? placeAt (*transport, start / rate) : clap_event_transport_t {};
+        p.transport = transport != nullptr ? &place : nullptr;
         p.audio_inputs = inBuffers.data();
         p.audio_inputs_count = (uint32_t) inBuffers.size();
         p.audio_outputs = outBuffers.data();
@@ -683,11 +732,23 @@ double ClapHost::paramValue (clap_id id) const
     return v;
 }
 
+std::string ClapHost::paramText (clap_id id, double value) const
+{
+    char text[256] {};
+    return paramsExt != nullptr && paramsExt->value_to_text (plugin, id, value, text, sizeof (text)) ? text : "";
+}
+
+const std::vector<ClapHost::Param>& ClapHost::knownParams()
+{
+    readOnlyParams();
+    return known;
+}
+
 const std::vector<ClapHost::Param>& ClapHost::readOnlyParams()
 {
-    if (plugin != nullptr && ! std::exchange (readOnlyKnown, true))
+    if (plugin != nullptr && ! std::exchange (paramsKnown, true))
     {
-        readOnly = params();
+        readOnly = known = params();
         readOnly.erase (std::remove_if (readOnly.begin(), readOnly.end(), [] (const Param& p)
                         { return (p.flags & CLAP_PARAM_IS_READONLY) == 0 || (p.flags & CLAP_PARAM_IS_HIDDEN) != 0; }), readOnly.end());
     }

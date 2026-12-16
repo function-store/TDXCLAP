@@ -58,9 +58,9 @@ All of these feed one event list, sorted by time:
 
 - A **callbacks DAT** with one function per kind:
   ```python
-  def onNoteEnd(op, noteId, key, channel, seconds, voice): ...  # this one is built
-  def onParamValue(op, paramId, value, seconds): ...  # the plugin's own UI moved a knob
-  def onCustomEvent(op, space, type, data, seconds): ...  # and this one
+  def onNoteEnd(op, noteId, key, channel, seconds, voice): ...  # built
+  def onParamValue(op, paramId, name, value, seconds): ...  # the plugin's own UI moved a knob. Built
+  def onCustomEvent(op, space, type, data, seconds): ...  # built
   ```
 - An optional **events DAT output** with the same rows, for those who prefer a table.
 - **`clap.event-registry`**: the host answers `query("com.example.voices")` with a space id. Events in that space go to `onCustomEvent` as raw bytes plus a struct layout the plugin can describe, or simply as bytes for Python to unpack.
@@ -118,10 +118,11 @@ Not tried: the keyboard in the window, a drag from one monitor to another, a hea
 
 ### What has to differ from the design above
 
-- **Parameters cannot follow the plugin.** The operator defines its parameters in `setupParameters()`, when it loads, and we found no call that adds or removes any later. So a COMP around the operator builds the custom parameters with Python after each load, from a list the operator gives it, and passes their values on. Or there are none, and the plugin is steered through `paramMod()`, its counterpart for setting a value, and the modulation input.
+- **Parameters cannot follow the plugin.** The operator defines its parameters in `setupParameters()`, when it loads, and we found no call that adds or removes any later. So a COMP around the operator builds the custom parameters with Python after each load, from the list `params()` gives, and passes their values on. Built: [the ClapPlugin COMP](interface.md#the-clapplugin-comp). The operator works without it, through its methods and inputs.
 - **There is one CHOP output.** So read-only parameters go to the Info CHOP, one value a frame. Extra channels beside the audio, at its rate, would be the other way.
+- **Tempo comes through Python.** The API gives an operator the timeline's frame, but not its tempo, signature or whether it plays. The operator reads those from its own `time` in each cook.
 - **The notes DAT is a parameter, not a wired input.** A CHOP takes only CHOPs on its inputs.
-- **State goes through Python for now.** A COMP around the operator stores `saveState()` before the project is saved and gives it to `loadState()` when the project opens. Should `loadData()` work one day: it is called before the first cook, so the operator has to keep the bytes until the plugin is loaded, as the prototype does.
+- **State goes through Python for now.** The COMP around the operator stores `saveState()` before the project is saved and gives it to `loadState()` when the project opens. Should `loadData()` work one day: it is called before the first cook, so the operator has to keep the bytes until the plugin is loaded, as the prototype does.
 
 ### The plugin's window
 
@@ -164,8 +165,10 @@ Derivative's headers may only be used with TouchDesigner, and have to keep their
 - `paramMod()`, for a whole plugin and for one note, `onNoteEnd` in a callbacks DAT, and Swarm to show them.
 - Voices and modulation straight from channels, and the demonstration built on them.
 - Read-only parameters as channels of the Info CHOP, and custom events to a callback: voices in tune, and a table of the voices Swarm plays by itself.
+- The transport, from the timeline or by itself, and an LFO in Swarm that keeps to it.
+- A COMP around the operator, with the plugin's parameters, which also keeps its state.
 
 **Next:**
 
 1. The same with a plugin by someone else, and beside the Audio VST CHOP.
-2. A COMP around the operator, with the plugin's parameters, which also keeps its state.
+2. Notes the plugin sends, and custom events to the plugin.

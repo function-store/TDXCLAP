@@ -1,6 +1,7 @@
 // Checks ClapHost with the example instrument, outside TouchDesigner: ClapHostCheck [Swarm.clap]
 #include "ClapHost.h"
 #include "Inputs.h"
+#include "Playhead.h"
 
 #include <windows.h>
 
@@ -385,6 +386,134 @@ namespace
     }
 
     // The window as it is drawn, as a .bmp
+    // Following a timeline that moves a frame at a time, 60 of them a second
+    void checkPlayhead()
+    {
+        Playhead head;
+        Playhead::Timeline t;
+        double worst = 0.0, at = 0.0;
+
+        for (int i = 0; i < 300; ++i)
+        {
+            t.seconds = (i + (i % 3 == 0 ? 1 : 0)) / 60.0; // now and then a frame early
+            const auto now = head.next (t, true, 800, 48000.0);
+            worst = std::max (worst, std::abs (now.seconds - i / 60.0));
+            at = now.beats;
+        }
+
+        check (worst < 1.0e-9 && std::abs (at - 2.0 * 299 / 60.0) < 1.0e-9, "the playhead runs evenly under a timeline that does not", worst);
+
+        t.tempo = 60.0;
+        t.seconds = 5.0;
+        head.next (t, true, 800, 48000.0);
+        t.seconds += 1.0 / 60.0;
+        const auto slower = head.next (t, true, 800, 48000.0);
+        check (std::abs (slower.beats - 10.0 - 1.0 / 60.0) < 1.0e-6, "another tempo leaves the music where it is", slower.beats);
+
+        t.seconds = 0.0;
+        check (head.next (t, true, 800, 48000.0).beats == 0.0, "when the timeline loops, so does the playhead");
+
+        t.playing = false;
+        t.seconds = 2.5;
+        head.next (t, true, 800, 48000.0);
+        const auto still = head.next (t, true, 800, 48000.0);
+        check (still.seconds == 2.5 && still.beats == 2.5 && ! still.playing, "it stands still with the timeline, at its place", still.beats);
+
+        head.restart();
+        t.playing = true;
+        t.seconds = 77.0;
+        head.next (t, false, 48000, 48000.0);
+        check (head.next (t, false, 800, 48000.0).seconds == 1.0, "by itself it starts at 0, wherever the timeline is");
+    }
+
+    // Swarm's LFO in time with the host
+    void checkTransport (const std::wstring& path)
+    {
+        ClapHost host;
+        std::string error;
+        host.load (path, 0, true, 48000.0, error);
+        const auto shown = host.readOnlyParams()[0].id;
+        set (host, "Filter LFO Depth", 3.0);
+        set (host, "Filter LFO Sync", 5.0); // 1/4: one turn a beat
+        Playhead head;
+        Playhead::Timeline t;
+        t.tempo = 90.0;
+        t.seconds = 8.4;
+
+        // What the LFO says after each cook, against the beat that it has got to
+        auto furthest = [&] (int cooks, double turnsPerBeat)
+        {
+            double off = 0.0;
+
+            for (int i = 0; i < cooks; ++i)
+            {
+                pump();
+                host.idle();
+                std::vector<float> l (800), r (800);
+                float* out[] = { l.data(), r.data() };
+                const auto now = head.next (t, false, 800, 48000.0);
+                host.process (nullptr, 0, out, 2, 800, &now);
+                const double beats = now.beats + 800 / 48000.0 * now.tempo / 60.0;
+                off = std::max (off, std::abs (host.paramValue (shown) - 3.0 * std::sin (6.283185307179586 * beats * turnsPerBeat)));
+            }
+
+            return off;
+        };
+
+        double off = furthest (200, 1.0);
+        check (off < 1.0e-4, "the LFO keeps to the beat", off);
+
+        t.tempo = 133.0;
+        off = furthest (200, 1.0);
+        check (off < 1.0e-4, "also after another tempo", off);
+
+        t.numerator = 3;
+        set (host, "Filter LFO Sync", 3.0);
+        off = furthest (400, 1.0 / 3.0);
+        check (off < 1.0e-4, "and to a bar of 3/4", off);
+
+        t.numerator = 7;
+        t.denominator = 8;
+        off = furthest (400, 1.0 / 3.5);
+        check (off < 1.0e-4, "or of 7/8", off);
+
+        t.playing = false;
+        const double before = host.paramValue (shown);
+        furthest (10, 1.0);
+        check (host.paramValue (shown) != before, "with the host standing still it runs on");
+    }
+
+    // What a page of parameters needs to know
+    void checkParams (const std::wstring& path, const std::vector<char>& state)
+    {
+        ClapHost host;
+        std::string error;
+        host.load (path, 0, true, 48000.0, error);
+        const auto sync = idOf (host, "Filter LFO Sync"), bright = idOf (host, "Brightness");
+        check (host.paramText (sync, 0.0) == "Off" && host.paramText (sync, 3.0) == "1 bar", "a parameter names its choices");
+
+        set (host, "Filter LFO Depth", 2.0);
+        run (host, 10);
+        check (host.takeParamChanges().empty() && ! host.takeParamsChanged(), "what the host sets, and an LFO, are no news");
+        check (host.knownParams().size() == host.params().size() && host.loadState (state) && host.paramValue (bright) == 0.8, "the list is as long as the plugin's");
+
+        // A knob turned in the window
+        host.openWindow (nullptr, error);
+        pump();
+        const auto inside = GetWindow (static_cast<HWND> (host.windowHandle()), GW_CHILD);
+        RECT r {};
+        GetClientRect (inside, &r);
+        const double u = r.bottom / 452.0;
+        const auto at = MAKELPARAM ((int) ((2 * 152 + 20) * u), (int) ((252 + 35) * u)); // the left end of the third slider
+        SendMessageW (inside, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        SendMessageW (inside, WM_LBUTTONUP, 0, at);
+        run (host, 1);
+        const auto moved = host.takeParamChanges();
+        check (moved.size() == 1 && moved[0].id == bright && moved[0].value < 0.05, "a knob turned in the window is", moved.empty() ? NAN : moved[0].value);
+        check (host.takeParamChanges().empty(), "once");
+        host.closeWindow();
+    }
+
     // Swarm's filter LFO, read from its read-only parameter
     void checkReadOnly (const std::wstring& path, const std::vector<char>& state)
     {
@@ -741,6 +870,9 @@ int wmain (int argc, wchar_t** argv)
     checkVoices (path);
     checkInputs (path);
     checkReadOnly (path, state);
+    checkPlayhead();
+    checkTransport (path);
+    checkParams (path, state);
     checkCustomEvents (path);
     checkGrains (path);
     checkWindow (host);
