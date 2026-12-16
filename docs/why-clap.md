@@ -17,10 +17,10 @@ The Audio VST CHOP already has audio, the plugin's window, its parameters, its s
 | **A voice for each particle** | Controls belong to a channel. MPE has about 15 notes that can be told apart | Every note has an id, and its own pitch, pan, level and modulation, also when notes share a key | Works |
 | **The end of a sound** | A note-off says when the release starts, and nothing says when it is over | The plugin says when a note has gone silent, so a visual can live as long as its sound | Works |
 | **Modulation that leaves the knob alone** | Automation moves the knob, and the preset with it | TouchDesigner pushes a parameter away from its setting. Take the push away and the sound is back | Works, from a channel or from Python |
-| **What goes on inside the plugin** | Only what fits in MIDI | A read-only parameter shows a value as it moves, such as an LFO. Events of the plugin's own say what happens, such as two voices coming into tune | Works, as a channel and as a callback. The events need plugins that send them |
+| **Events of the plugin's own** | Only what fits in MIDI | The plugin says what happens inside it, such as two voices coming into tune | Works, as a callback. Needs plugins that send them |
 | **Pages and presets** | | Parameter pages laid out by the plugin's maker, and a list of presets to search | Not built |
 
-**To be fair to VST3:** it has note expressions too, so part of the first could be had there. The end of a voice, modulation that leaves the knob alone, and modulation for one voice are more CLAP's own.
+**To be fair to VST3:** it has note expressions too, so part of the first could be had there. It has read-only parameters as well, so the LFO that comes out as a channel in the demo is no reason for CLAP. What its standard does not have is the end of a voice, and modulation of a parameter for one voice that leaves the knob alone. Those two are the case for CLAP, and the demo is built on them.
 
 ## What it is good for
 
