@@ -2,11 +2,11 @@
 
 **[CLAP](https://cleveraudio.org/)** (CLever Audio Plug-in) is a format for audio plugins, that is synths and effects, as VST3 and Audio Unit are. Bitwig and u-he started it in 2022. It is open, under the MIT license, so anyone may make plugins and hosts for it without fees or an agreement. A plugin is a `.clap` file, and a program that loads one is a **host**, such as Bitwig Studio or REAPER. What sets it apart is how closely a host can work with each single note.
 
-**TDXCLAP** makes TouchDesigner such a host. It is a custom CHOP that loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python. A small instrument and a demo show what that is good for.
+**TDXCLAP** makes [TouchDesigner](https://derivative.ca/) such a host. It is a custom CHOP that loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python. A small instrument and a demo show what that is good for.
 
 ![Particles bouncing off coloured pads, each with a voice of its own](docs/demo.jpg)
 
-A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11). It has no transport or parameter page yet, and there is no ready-made download: you build it, as below.
+A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11). It has no transport or parameter page yet.
 
 | Page | What is in it |
 | --- | --- |
@@ -23,9 +23,15 @@ A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python
 
 MIDI has the first for about 15 notes (MPE), and the other two not at all. [More, with what we measured and what is still to be shown](docs/why-clap.md).
 
+## Download
+
+Get `TDXCLAP-0.1.0-windows.zip` from the [releases](https://github.com/function-store/TDXCLAP/releases), unpack it and open `SwarmDemo.toe`. It holds the demo, the operator and Swarm, and needs nothing but TouchDesigner.
+
+**In a project of your own:** copy `ClapCHOP.dll` into a `Plugins` folder beside the `.toe`. TouchDesigner asks before it loads a new plugin. The DLL cannot be replaced while a TouchDesigner that has loaded it is open.
+
 ## Build
 
-It needs Visual Studio 2022 with its C++ tools, CMake, and an installed TouchDesigner 2025, whose C++ headers it uses. Set `-D TD_DIR=...` if that is not 2025.33070 in its usual place.
+Only to change it. It needs Visual Studio 2022 with its C++ tools, CMake, and an installed TouchDesigner 2025, whose C++ headers it uses. Set `-D TD_DIR=...` if that is not 2025.33070 in its usual place.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -34,11 +40,9 @@ cmake --build build --config Release --target demo
 
 This builds the operator and Swarm, and copies both into `demo/Plugins`.
 
-**In a project of your own:** copy `build/Release/ClapCHOP.dll` into a `Plugins` folder beside the `.toe`. TouchDesigner asks before it loads a new build. The DLL cannot be replaced while a TouchDesigner that has loaded it is open.
-
 ## The demo
 
-Open `demo/SwarmDemo.toe` after building. It plays at once, through the default audio device. TouchDesigner asks whether to allow the plugin the first time.
+Open `SwarmDemo.toe` from the download, or `demo/SwarmDemo.toe` after building. It plays at once, through the default audio device. TouchDesigner asks whether to allow the plugin the first time.
 
 Particles fall on pads, one pad for each key. The first pad a particle hits gives it a note, and from then on the particle steers that note: across is its pan, its height above the place it hit its pitch, its speed its brightness. When Swarm says the note has ended, the particle goes.
 
