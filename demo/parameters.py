@@ -1,19 +1,10 @@
-# The demo's own parameters. Most are read where they are used; these need something done.
-
-def onValueChange(par, prev):
-	if par.name in ('Release', 'Lforate', 'Lfodepth', 'Grains', 'Grainsize'):
-		try:
-			parent().op('Sound').ext.SoundExt.SetParameters()
-		except RuntimeError:  # nothing is loaded yet: onLoad() does it then
-			pass
-	return
-
+# The demo's two buttons. Its other parameters are read where they are used.
 
 def onPulse(par):
 	if par.name == 'Openswarm':
-		parent().op('Sound/clap').par.Displaygui.pulse()
+		parent().op('Sound/swarm').par.Displaygui.pulse()
 	elif par.name == 'Clear':
-		parent().op('Sound/clap').panic()
+		parent().op('Sound/swarm').Clap.panic()
 		particle = parent().op('Particles/particle')
 		particle.par.initializepulse.pulse()
 		particle.par.startpulse.pulse()

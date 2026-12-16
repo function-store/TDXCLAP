@@ -1,10 +1,5 @@
-# Callbacks of the CLAP Host CHOP.
+# What Swarm tells. The Callbacks DAT of the COMP `swarm`; op is the CLAP Host CHOP in it.
 import struct
-
-
-def onLoad(op, restored):
-	parent().ext.SoundExt.SetParameters()
-	return
 
 
 def onNoteEnd(op, noteId, key, channel, seconds, voice):

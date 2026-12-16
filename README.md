@@ -60,10 +60,10 @@ Inside `SwarmDemo` are three parts, wired together:
 | Part | What it does |
 | --- | --- |
 | **Particles** | The pads and the particle loop, in POPs. Lets a particle go when its note has ended |
-| **Sound** | **Where CLAP is.** Attributes named after Swarm's parameters go through a POP to CHOP into Voices. With Per Voice off, their average goes into Modulation instead. Out come the LFO, the pairs of voices in tune, and the grains |
+| **Sound** | **Where CLAP is.** `swarm` is the [ClapPlugin COMP](#the-comp), and the demo's Release, LFO and Grains parameters are bound to its own. Attributes named after Swarm's parameters go through a POP to CHOP into Voices. With Per Voice off, their average goes into Modulation instead. Out come the LFO, the pairs of voices in tune, and the grains |
 | **Visuals** | Glow, trails, the lines, and the picture with its feedback loop. Gets channels and points, and knows nothing of CLAP |
 
-**Where there is Python:** none of it steers the voices. The grains are the one stream that goes through a script every frame. Otherwise it runs when the plugin loads, a note ends, two voices come into tune, or one of the demo's parameters is changed.
+**Where there is Python:** none of it steers the voices. The grains are the one stream that goes through a script every frame. Otherwise it runs when a note ends, two voices come into tune, or a parameter is changed, in the demo or in Swarm's window.
 
 **Where there is GLSL:** three POPs, for the bounce, the light on the pads and the lines. Each has to look through all the particles or pads, which a Math Mix cannot do in a few entries.
 
