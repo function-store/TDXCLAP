@@ -74,6 +74,6 @@ It comes once for every block of audio, so twice a frame at 60 fps, and once mor
 
 **Something that happens:** send an event when it does, as with two voices in tune.
 
-**Everything that sounds**, with whatever qualities your instrument has: send one event with a table, a row for each voice, as with the grains. In TouchDesigner the callback only keeps the newest, and a Script CHOP unpacks it once a frame into one sample for each, ready for a CHOP to POP. Both are short: [clap_callbacks.py](../demo/sound/clap_callbacks.py) and [grains_callbacks.py](../demo/sound/grains_callbacks.py).
+**Everything that sounds**, with whatever qualities your instrument has: send one event with a table, a row for each voice, as with the grains. In TouchDesigner the callback only keeps the newest, and a Script CHOP unpacks it once a frame into one sample for each, ready for a CHOP to POP. Both are short: [swarm_callbacks.py](../demo/sound/swarm_callbacks.py) and [grains_callbacks.py](../demo/sound/grains_callbacks.py).
 
 The layout of an event is yours, so write it down, as here. A plugin asks the host for the number of its space in `init()`, by name (`clap.event-registry`): look for `findSpace` in Swarm.
