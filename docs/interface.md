@@ -119,8 +119,15 @@ Parameters go by name, and the first of that name is taken. A name the plugin do
 A project does not bring the state back by itself ([why](design.md#what-the-prototype-showed-2026-12-16)). Keep it in a COMP's storage:
 
 ```python
-comp.store('clap', op('claphost1').saveState())     # before the project is saved
-op('claphost1').loadState(comp.fetch('clap'))       # in onLoad()
+# before the project is saved
+parent().store('clap', op('claphost1').saveState())
+
+
+# in the Callbacks DAT
+def onLoad(op, restored):
+	state = parent().fetch('clap', None)
+	if state and not restored:
+		op.loadState(state)
 ```
 
 ## Callbacks
@@ -167,7 +174,7 @@ What they return is not used. An error in one goes to the textport, and the oper
 
 ### onCustomEvent
 
-**When:** the plugin has sent an event of its own, of a kind CLAP does not have. It is for things that happen. A value that is always moving is better as a read-only parameter, which comes out as a [channel](#read-only-parameters).
+**When:** the plugin has sent an event of its own, of a kind CLAP does not have. It is for things that happen, and for tables, such as one row for each voice. A single value that is always moving is better as a read-only parameter, which comes out as a [channel](#read-only-parameters).
 
 | Argument | |
 | --- | --- |
@@ -176,9 +183,9 @@ What they return is not used. An error in one goes to the textport, and the oper
 | `data` | `bytes`: what the event holds after CLAP's header. Its layout is for the plugin's maker to say |
 | `seconds` | where in this cook's audio it happened |
 
-It is called after the cook's `onNoteEnd` calls. Swarm sends two: when two voices come into tune, and a table of [all the voices it plays by itself](../README.md#swarm-the-example).
+It is called after the cook's `onNoteEnd` calls. Swarm sends two: when two voices come into tune, and a table of all the voices it plays by itself. [swarm.md](swarm.md#its-events) has their layout.
 
-Where a plugin sends one in every block, keep only `data` in the callback and unpack it where it is used, such as in a Script CHOP. A cook has one or two blocks, more at low frame rates, and only the last matters then.
+Where a plugin sends one in every block, keep only `data` in the callback and unpack it where it is used, such as in a Script CHOP. At 60 fps and 48 kHz a cook has two blocks, and only the last matters then.
 
 ## Rules
 

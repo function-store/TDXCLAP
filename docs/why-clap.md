@@ -6,7 +6,9 @@
 
 ![Particles bouncing off coloured pads, each with a voice of its own](demo.jpg)
 
-In this demo every lit particle plays a voice of one plugin. The particles go into the operator as channels, one sample for each, and no script steers them. The gold sparks are voices the instrument plays by itself, and tells TouchDesigner about. The picture streams in and out with an LFO inside the plugin, and where two voices come into tune, a line joins their particles. Where the particle is sets the voice's pan, its height the pitch, its speed the brightness. When the voice has faded, the particle goes.
+In this demo every lit particle plays a voice of one plugin. Where the particle is sets the voice's pan, its height the pitch, its speed the brightness. When the voice has faded, the particle goes. The particles go into the operator as channels, one sample for each, and no script steers them.
+
+The rest is what the instrument tells of itself. The gold sparks are voices it plays on its own. A line joins two particles whose voices have come into tune. The picture streams in and out with an LFO inside the plugin.
 
 ## What it adds
 
@@ -20,7 +22,13 @@ The Audio VST CHOP already has audio, the plugin's window, its parameters, its s
 | **Events of the plugin's own** | Only what fits in MIDI | The plugin says what happens inside it, in a form of its own: two voices coming into tune, or a table of every voice it plays by itself, with whatever qualities they have | Works, as a callback. Needs plugins that send them |
 | **Pages and presets** | | Parameter pages laid out by the plugin's maker, and a list of presets to search | Not built |
 
-**To be fair to VST3:** it has note expressions too, so part of the first could be had there. It has read-only parameters as well, so the LFO that comes out as a channel in the demo is no reason for CLAP. What its standard does not have is the end of a voice, and modulation of a parameter for one voice that leaves the knob alone. Those two are the case for CLAP, and the demo is built on them.
+**To be fair to VST3**, going by [Steinberg's headers](https://github.com/steinbergmedia/vst3_pluginterfaces/tree/master/vst):
+
+- **It can do part of this.** Notes have ids and expressions of their own, and a plugin can offer kinds of expression beyond the usual ones. There are read-only parameters too, so the LFO in the demo is no reason for CLAP.
+- **It has no event for the end of a voice.** There is a note-off, and nothing after it.
+- **It has no modulation of a parameter for one note.** An expression can be tied to a parameter, but the plugin has to provide each one.
+
+Those last two are the case for CLAP, and the demo is built on them.
 
 ## What it is good for
 
@@ -30,7 +38,7 @@ The Audio VST CHOP already has audio, the plugin's window, its parameters, its s
 
 ## What we measured
 
-In TouchDesigner 2025.33070 on one Windows machine, with the prototype in this repository and Swarm, its example instrument.
+In TouchDesigner 2025.33070 on one Windows machine, with the prototype in this repository and [Swarm](swarm.md), its example instrument. The demo was measured with its audio device off.
 
 | | |
 | --- | --- |
@@ -54,7 +62,8 @@ So it can be done in a custom operator today. [design.md](design.md) has the det
 ## What we would ask of Derivative
 
 1. **CLAP hosting in TouchDesigner**, as an operator of its own or a mode of the Audio VST CHOP. Notes with ids, the end of a note as a callback, and modulation from channels matter most. A proposal is in [design.md](design.md#how-touchdesigner-should-host-clap).
-2. **Two things in the C++ API**, useful to any custom operator. Both were seen in 2025.33070:
+2. **Note ids in the Audio VST CHOP.** Its notes go in and out as MIDI, which has no room for a note's id or its expressions. This would help without CLAP too.
+3. **Two things in the C++ API**, useful to any custom operator. Both were seen in 2025.33070:
    - `loadData()` gets nothing back, although `saveData()` has written its bytes into the project.
    - `mainWindowHandle` stays 0 in an operator that opens with its project.
-3. **Two things in the Audio VST CHOP**, apart from CLAP: it does not load a VST3 that comes as a folder, and a reload keeps running the old DLL.
+4. **Two faults in the Audio VST CHOP**: it does not load a VST3 that comes as a folder, and a reload keeps running the old DLL.

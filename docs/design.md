@@ -1,6 +1,6 @@
 # Hosting CLAP in TouchDesigner
 
-What a CLAP host in TouchDesigner should do, how this one is built, and what trying it showed. Why it would be worth having is in [why-clap.md](why-clap.md), and what the operator offers today in [interface.md](interface.md). Its example instrument, Swarm (`example/Swarm.cpp`), is what the tests run on.
+What a CLAP host in TouchDesigner should do, how this one is built, and what trying it showed. Why it would be worth having is in [why-clap.md](why-clap.md), and what the operator offers today in [interface.md](interface.md). Its example instrument, [Swarm](swarm.md), is what the tests run on.
 
 As far as we know, TouchDesigner hosts no CLAP plugins. Build 2025.33070 loads plugins through the Audio VST CHOP only.
 
@@ -74,7 +74,7 @@ All of these feed one event list, sorted by time:
 ### State, GUI, notes
 
 - Save `clap.state` into the `.toe`, with `clap.state-context` set to project. Restore it on load and on Reload Plugin.
-- **Display Plugin GUI** opens `clap.gui` in a floating window, as now.
+- **Display Plugin GUI** opens `clap.gui` in a floating window, as the Audio VST CHOP does.
 - Show `clap.note-name` names in the notes DAT and on the Python side.
 - Send `clap.log` messages to the textport, and errors to the operator's error flag.
 
@@ -84,7 +84,7 @@ A CHOP written as a [Custom Operator](https://docs.derivative.ca/Custom_Operator
 
 ### What the prototype showed (2026-12-16)
 
-The operator in this repository hosts CLAP plugins in TouchDesigner 2025.33070, with their window or without. These results are Swarm's, except where they say otherwise. CLAP does not need one: the window is an extension, and a plugin makes it only when the host asks.
+The operator in this repository hosts CLAP plugins in TouchDesigner 2025.33070, with their window or without: the window is an extension, and a plugin makes it only when the host asks. These results are [Swarm](swarm.md)'s, except where they say otherwise.
 
 - **A CHOP cooks on the thread TouchDesigner's window is served on.** So a plugin may be made there, and its window opened.
 - **Audio runs without gaps.** 4 seconds of frames gave 192,000 samples at 48 kHz, 800 a frame.
@@ -98,7 +98,7 @@ The operator in this repository hosts CLAP plugins in TouchDesigner 2025.33070, 
 - **While a project opens, TouchDesigner shows a window that belongs to another thread.** A host that takes any window of the process for the main one decides it is on the wrong thread. Ours looks only among the windows of the thread it cooks on, and goes on looking until there is one.
 - **`mainWindowHandle` stays 0 in an operator that opens with its project**, not only for the first cooks: it was still 0 after 15 seconds. The host has to look the window up itself (`EnumThreadWindows`).
 
-Plugins made with JUCE load too, and one was heard through an audio device.
+Plugins of our own made with JUCE load too, and one was heard through an audio device.
 
 Not tried: the keyboard in the window, a drag from one monitor to another, a heavy project, effects with audio in, and a plugin by anyone else.
 
@@ -108,7 +108,7 @@ Not tried: the keyboard in the window, a drag from one monitor to another, a hea
 | --- | --- |
 | load, unload and reload a `.clap` | our own code loads the DLL, so Reload Plugin and the shadow copy are ours to write |
 | audio in and out | a time-sliced CHOP at the audio rate. `execute()` calls `process` in blocks no larger than the one the plugin was activated with |
-| events in | Python methods on the operator (`pythonMethods`), a DAT parameter, a CHOP input |
+| events in | Python methods on the operator (`pythonMethods`), a DAT parameter, CHOP inputs |
 | events out, custom ones too | a callbacks DAT (`pythonCallbacksDAT`, `callPythonCallback`), with a custom event's data as bytes. An Info DAT for those who prefer a table |
 | `clap.event-registry`, `clap.thread-check`, note ids | plain code in the host |
 | state in the `.toe` | `saveData()` and `loadData()` should keep any bytes under a key, but nothing comes back (above). A COMP's storage does it |
@@ -119,7 +119,7 @@ Not tried: the keyboard in the window, a drag from one monitor to another, a hea
 ### What has to differ from the design above
 
 - **Parameters cannot follow the plugin.** The operator defines its parameters in `setupParameters()`, when it loads, and we found no call that adds or removes any later. So a COMP around the operator builds the custom parameters with Python after each load, from a list the operator gives it, and passes their values on. Or there are none, and the plugin is steered through `paramMod()`, its counterpart for setting a value, and the modulation input.
-- **There is one CHOP output.** Read-only parameters become extra channels beside the audio, at the audio's rate, or go to an Info CHOP.
+- **There is one CHOP output.** So read-only parameters go to the Info CHOP, one value a frame. Extra channels beside the audio, at its rate, would be the other way.
 - **The notes DAT is a parameter, not a wired input.** A CHOP takes only CHOPs on its inputs.
 - **State goes through Python for now.** A COMP around the operator stores `saveState()` before the project is saved and gives it to `loadState()` when the project opens. Should `loadData()` work one day: it is called before the first cook, so the operator has to keep the bytes until the plugin is loaded, as the prototype does.
 
@@ -158,9 +158,14 @@ Derivative's headers may only be used with TouchDesigner, and have to keep their
 
 ## Order of work
 
-1. The prototype: the thread, audio, a note with its tuning, reloading, state kept through storage, the plugin's window. Done (2026-12-16).
-2. `paramMod()`, for a whole plugin and for one note, `onNoteEnd` in a callbacks DAT, and Swarm to show them. Done (2026-12-16).
-3. The demonstration with Swarm, then voices and modulation straight from channels, and the demonstration without a script that runs every frame. Done (2026-12-16).
-4. The same with a plugin by someone else, and beside the Audio VST CHOP.
-5. Custom events out of Swarm, to a callback, and read-only parameters as channels of the Info CHOP. Done (2026-12-16).
-6. A COMP around the operator, with the plugin's parameters, which also keeps its state.
+**Done** (2026-12-16):
+
+- The prototype: the thread, audio, a note with its tuning, reloading, state kept through storage, the plugin's window.
+- `paramMod()`, for a whole plugin and for one note, `onNoteEnd` in a callbacks DAT, and Swarm to show them.
+- Voices and modulation straight from channels, and the demonstration built on them.
+- Read-only parameters as channels of the Info CHOP, and custom events to a callback: voices in tune, and a table of the voices Swarm plays by itself.
+
+**Next:**
+
+1. The same with a plugin by someone else, and beside the Audio VST CHOP.
+2. A COMP around the operator, with the plugin's parameters, which also keeps its state.
