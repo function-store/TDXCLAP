@@ -27,9 +27,11 @@ MIDI has the first for about 15 notes (MPE), and the other two not at all. [More
 
 ## Download
 
-Get the newest zip from the [releases](https://github.com/function-store/TDXCLAP/releases), unpack it and open `SwarmDemo.toe`. It holds the demo, the operator, the COMP and Swarm, and needs nothing but TouchDesigner.
+Get the newest zip from the [releases](https://github.com/function-store/TDXCLAP/releases), unpack the whole of it and open `SwarmDemo.toe`. TouchDesigner asks about a new plugin, `ClapCHOP.dll`: choose Allow.
 
-**In a project of your own:** copy `ClapCHOP.dll` into a `Plugins` folder beside the `.toe`. TouchDesigner asks before it loads a new plugin. The DLL cannot be replaced while a TouchDesigner that has loaded it is open.
+The `.toe` does not work by itself. It needs the `Plugins` folder beside it, which holds the operator (`ClapCHOP.dll`) and the instrument (`Swarm.clap`), and the other folders from the zip. There is nothing to install: TouchDesigner loads the operator from that folder.
+
+**In a project of your own:** copy `ClapCHOP.dll` into a `Plugins` folder beside the `.toe`, and open the project again. TouchDesigner asks before it loads a new plugin. The DLL cannot be replaced while a TouchDesigner that has loaded it is open.
 
 ## Build
 
