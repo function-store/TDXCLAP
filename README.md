@@ -114,7 +114,6 @@ The particles are POPs: a Particle POP with its feedback loop, gravity from a Fo
 | `example/Swarm.cpp` | the example instrument, built as `Swarm.clap` |
 | `demo/SwarmDemo.toe` | the demo. Its scripts and its shader are the files beside it, which it reads when they change |
 | `test/HostCheck.cpp` | checks the host on Swarm without TouchDesigner: `ClapHostCheck.exe`. Its window opens and closes by itself, and is pictured in `window.bmp` |
-| `test/make_probe.py`, `test/probe.py` | makes `build/probe/ClapProbe.toe`, which tests the operator when opened, saves `ClapProbeSaved.toe` and quits. Open that one next to test reopening. Each writes a `.json` and a `.wav` beside itself |
 | `third_party/clap` | CLAP's headers (1.2.10, MIT), from [free-audio/clap](https://github.com/free-audio/clap) |
 
 ## License

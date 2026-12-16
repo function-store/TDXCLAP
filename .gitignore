@@ -6,3 +6,33 @@ Backup/
 __pycache__/
 .embody/
 .claude/
+
+# The working copy of the demo, and what the tools used on it leave behind. demo/SwarmDemo.toe is the one for the repository
+demo/SwarmDemoDev*.toe
+demo/SwarmDemo.*.toe
+TDImportCache/
+externalizations.tsv
+*.tdxn
+*.tdn
+/AGENTS.md
+/CLAUDE.md
+/.gitattributes
+
+# Embody / Envoy (auto-managed)
+demo/TDPyEnvManagerContext.yaml
+logs/
+CrashAutoSave*
+.venv/
+.mcp.json
+.embody_backup/
+.tdn_backup/
+opencode.json
+.cursor/mcp.json
+.vscode/mcp.json
+.gemini/settings.json
+.codex/config.toml
+.agents/mcp_config.json
+.claude/settings.local.json
+.claude/projects/
+briefs/
+.DS_Store
