@@ -1,6 +1,6 @@
 # The CLAP Host CHOP: interface
 
-Everything the operator takes and gives, as it works now (version 0.2). What a host inside TouchDesigner could offer beyond this is in [design.md](design.md), and why it would be worth having in [why-clap.md](why-clap.md).
+Everything the operator takes and gives, as it works now (version 0.3). What a host inside TouchDesigner could offer beyond this is in [design.md](design.md), and why it would be worth having in [why-clap.md](why-clap.md).
 
 - [Parameters](#parameters)
 - [Output and inputs](#output-and-inputs)

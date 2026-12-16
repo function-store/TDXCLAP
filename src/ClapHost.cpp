@@ -168,7 +168,7 @@ ClapHost::ClapHost()
     host.name = "TDXCLAP";
     host.vendor = "Function Store";
     host.url = "";
-    host.version = "0.2.0";
+    host.version = "0.3.0";
     host.get_extension = getExtension;
     host.request_restart  = [] (const clap_host_t* h) { self (h).wantsRestart = true; };
     host.request_process  = [] (const clap_host_t*) {}; // it is processed all the time
