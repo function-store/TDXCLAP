@@ -503,6 +503,83 @@ namespace
         check (bend (again, 0.0, 2.0, 20).size() == 1, "the space is there again after a reload");
     }
 
+    // Swarm's grains: voices of its own, all of them in one event for each block
+    void checkGrains (const std::wstring& path)
+    {
+        struct Row { int32_t id; float pitch, pan, level, age; };
+        ClapHost host;
+        std::string error;
+        host.load (path, 0, true, 48000.0, error);
+
+        auto last = [&]
+        {
+            std::vector<Row> rows;
+            for (auto& e : host.takeCustomEvents())
+                if (e.type == 1)
+                {
+                    rows.resize (e.data.size() / sizeof (Row));
+                    std::memcpy (rows.data(), e.data.data(), e.data.size());
+                }
+            return rows;
+        };
+
+        set (host, "Release", 0.1);
+        set (host, "Level", 0.0); // the notes alone are silent now, and so are their grains
+        const auto a = host.noteOn (60, 0.8, 0, 0);
+        run (host, 20);
+        check (last().empty(), "no grains unless asked for");
+
+        set (host, "Grains", 20.0);
+        set (host, "Grain Size", 0.5);
+        std::map<int32_t, float> ages;
+        bool fits = true, grows = true;
+        double most = 0.0, sum = 0.0;
+
+        for (int i = 0; i < 300; ++i)
+        {
+            run (host, 1);
+            const auto rows = last();
+            std::map<int32_t, float> now;
+
+            for (auto& r : rows)
+            {
+                const float above = r.pitch - 60.0f;
+                fits = fits && (above == 0.0f || above == 7.0f || above == 12.0f || above == 19.0f || above == 24.0f) && std::abs (r.pan) <= 1.0f && r.level >= 0.0f && r.level <= 0.81f && r.age >= 0.0f && r.age < 1.0f;
+                grows = grows && (ages.count (r.id) == 0 || r.age > ages[r.id]);
+                now[r.id] = r.age;
+            }
+
+            fits = fits && now.size() == rows.size();
+            ages = now;
+            most = std::max (most, (double) rows.size());
+            if (i >= 60) sum += (double) rows.size() / 240.0;
+        }
+
+        check (fits && grows, "every grain has an id of its own, and is where it should be");
+        check (sum > 7.0 && sum < 13.0, "20 a second, each half a second long, are about 10 at once", sum);
+
+        host.noteOff (a, 0);
+        run (host, 60);
+        host.takeCustomEvents();
+        run (host, 20);
+        check (host.takeCustomEvents().empty(), "when the last has gone there is nothing more to tell");
+
+        // Heard, and all 128 of them
+        set (host, "Level", 0.7);
+        for (int i = 0; i < 100; ++i) host.noteOn (40 + i % 40, 0.5, 0, 0);
+        run (host, 60);
+        host.takeCustomEvents();
+        const auto start = std::chrono::steady_clock::now();
+        const auto x = run (host, 120);
+        const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count() / 120;
+        const auto full = last();
+        check (full.size() > 110 && full.size() <= 128 && peakOf (x) > 0.1f, "there are never more than 128", (double) full.size());
+        std::printf ("      100 voices and %d grains: %.2f ms a cook\n", (int) full.size(), ms);
+        host.panic();
+        run (host, 2);
+        check (last().empty() && peakOf (run (host, 5)) < 1.0e-6f, "panic ends them too");
+    }
+
     void picture (HWND w, const wchar_t* file)
     {
         RECT r {};
@@ -665,6 +742,7 @@ int wmain (int argc, wchar_t** argv)
     checkInputs (path);
     checkReadOnly (path, state);
     checkCustomEvents (path);
+    checkGrains (path);
     checkWindow (host);
 
     check (host.setSampleRate (44100.0, error), "runs at another sample rate");

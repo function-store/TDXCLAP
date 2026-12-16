@@ -4,6 +4,8 @@
 //  - Modulation is added to a parameter and leaves the parameter where it is.
 //  - A voice tells the host when it has stopped sounding, its release included (CLAP_EVENT_NOTE_END).
 //  - Two voices that come into tune with each other are reported, in an event of Swarm's own: see InTuneEvent.
+//  - It has voices the host never asked for: short grains that scatter from each note. One event in each block tells
+//    the host about all of them: see GrainsEvent.
 //  - One slow oscillator (LFO) moves the low-pass filter of every voice. The read-only parameter Filter LFO says where it is.
 //
 // Its window shows each voice as a spark: across is its pan, up its pitch, size its level, colour its brightness.
@@ -25,10 +27,10 @@
 
 namespace
 {
-    constexpr int kVoices = 256;
+    constexpr int kVoices = 256, kGrains = 128;
     constexpr double kTwoPi = 6.283185307179586;
 
-    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, LfoRate, LfoDepth, kParams };
+    enum ParamIndex { Pitch, Pan, Brightness, Level, Attack, Release, LfoRate, LfoDepth, GrainRate, GrainSize, GrainSpread, kParams };
     constexpr int kVoiceParams = 4; // the first four can be modulated, one voice at a time too
 
     struct ParamSpec { const char* name; double min, max, def; const char* unit; };
@@ -37,7 +39,8 @@ namespace
     constexpr ParamSpec kSpecs[kParams] = {
         { "Pitch", -24.0, 24.0, 0.0, "st" }, { "Pan", -1.0, 1.0, 0.0, "" },        { "Brightness", 0.0, 1.0, 0.45, "" },
         { "Level", 0.0, 1.0, 0.7, "" },      { "Attack", 0.001, 2.0, 0.005, "s" }, { "Release", 0.01, 8.0, 0.4, "s" },
-        { "Filter LFO Rate", 0.05, 8.0, 0.4, "Hz" }, { "Filter LFO Depth", 0.0, 4.0, 0.0, "oct" } };
+        { "Filter LFO Rate", 0.05, 8.0, 0.4, "Hz" }, { "Filter LFO Depth", 0.0, 4.0, 0.0, "oct" },
+        { "Grains", 0.0, 20.0, 0.0, "/s" },  { "Grain Size", 0.02, 2.0, 0.35, "s" },   { "Grain Spread", 0.0, 1.0, 0.5, "" } };
 
     constexpr double kFilterOctaves = 7.5; // the low-pass filter's reach, from Brightness 0 to 1
 
@@ -55,12 +58,35 @@ namespace
         float strength;        // the level of the quieter of the two, 0 to 1
     };
 
+    // Swarm's other event: every grain that sounds, as it is at the block's end. One in each block that has any, and an
+    // empty one when the last has gone. The rows follow the header, as many as fit the event's size
+    constexpr uint16_t kGrainTable = 1;
+
+    struct GrainRow
+    {
+        int32_t id;    // its own, and not used again
+        float pitch;   // as a MIDI key, with its fraction
+        float pan;     // -1 left, 1 right
+        float level;   // 0 to 1, its fade in and out included
+        float age;     // 0 to 1 of its life
+    };
+
+    struct Grain
+    {
+        bool on = false;
+        int32_t id = 0, parent = -1; // parent: the id of the note it comes from
+        int wait = 0;                // samples until it starts
+        double pitch = 60.0, pan = 0.0, drift = 0.0, strength = 0.0, gain = 0.0, phase = 0.0, age = 0.0, step = 0.0;
+
+        double window() const { const double s = std::sin (0.5 * kTwoPi * age); return s * s; }
+    };
+
     constexpr double kNear = 0.1, kApart = 0.3; // semitones
     constexpr double kHold = 0.06;              // seconds
     constexpr double kAudible = 0.08;           // a voice below this level is in tune with nobody
 
     // Read-only: how far the LFO has moved the filter, in octaves. Not among the parameters above, as it is neither set nor saved
-    constexpr clap_id kLfoId = kParams + 1;
+    constexpr clap_id kLfoId = 1000;
 
     double normalised (int i, double v) { return (v - kSpecs[i].min) / (kSpecs[i].max - kSpecs[i].min); }
 
@@ -87,7 +113,7 @@ namespace
     };
 
     const wchar_t* const kClass = L"TDXCLAPSwarm";
-    constexpr int kWidth = 480, kHeight = 406, kField = 252; // at 96 dpi
+    constexpr int kWidth = 480, kHeight = 452, kField = 252; // at 96 dpi
     int windowsOpen = 0;
 
     HINSTANCE thisModule()
@@ -121,6 +147,7 @@ public:
     {
         for (auto& v : voices) v.on = false;
         for (auto& s : seen) s.size = 0.0f;
+        for (auto& g : grains) g.on = false;
         hostMod.fill (0.0);
         lfoPhase = 0.0;
         lfoNow = 0.0;
@@ -158,12 +185,17 @@ public:
             at = until;
         }
 
+        if (p->audio_outputs_count > 0)
+            renderGrains (p->audio_outputs[0].data32, p->frames_count);
+
+        scatter (p->frames_count);
         sendEnded (p->out_events);
 
         if (p->frames_count > 0)
         {
             sendLfo (p->out_events, p->frames_count - 1);
             sendInTune (p->out_events, p->frames_count);
+            sendGrains (p->out_events, p->frames_count - 1);
         }
 
         show();
@@ -189,8 +221,10 @@ public:
                 for (auto& v : voices)
                     if (matches (v, n.note_id, n.port_index, n.channel, n.key))
                     {
-                        if (e->type == CLAP_EVENT_NOTE_CHOKE) endVoice (v, e->time);
-                        else                                  v.released = true;
+                        if (e->type == CLAP_EVENT_NOTE_OFF) { v.released = true; continue; }
+
+                        endVoice (v, e->time);
+                        for (auto& g : grains) g.on = g.on && g.parent != v.id;
                     }
 
                 break;
@@ -311,6 +345,23 @@ public:
 
         for (int n = 0; n < count; ++n)
             voices[on[n]].met = true;
+    }
+
+    void sendGrains (const clap_output_events_t* out, uint32_t time)
+    {
+        struct { clap_event_header_t header; GrainRow rows[kGrains]; } e;
+        int count = 0;
+
+        for (auto& g : grains)
+            if (g.on && g.wait <= 0)
+                e.rows[count++] = { g.id, (float) g.pitch, (float) g.pan, (float) (g.strength * g.window()), (float) g.age };
+
+        if (space == UINT16_MAX || (count == 0 && ! std::exchange (grainsTold, false)))
+            return;
+
+        grainsTold = count > 0;
+        e.header = { (uint32_t) (sizeof (e.header) + count * sizeof (GrainRow)), time, space, kGrainTable, CLAP_EVENT_DONT_RECORD };
+        out->try_push (out, &e.header);
     }
 
     double lfo() const { return lfoNow; }
@@ -555,6 +606,80 @@ private:
         lfoPhase -= std::floor (lfoPhase);
     }
 
+    double random() // 0 to 1
+    {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (double) (seed >> 11) / 9007199254740992.0;
+    }
+
+    // New grains for the next block, from the voices as they are now: on the note, or a fifth or octave above it
+    void scatter (uint32_t frames)
+    {
+        static constexpr double above[] = { 0.0, 7.0, 12.0, 19.0, 24.0 };
+        const double chance = values[GrainRate] * frames / rate, spread = values[GrainSpread];
+
+        for (int n = 0, next = 0; chance > 0.0 && n < kVoices; ++n)
+        {
+            const auto& v = voices[n];
+
+            if (! v.on || v.envelope < 0.02 || random() >= chance)
+                continue;
+
+            while (next < kGrains && grains[next].on) ++next;
+
+            if (next == kGrains)
+                return; // none free: this one is not played
+
+            Grain g;
+            g.on = true;
+            g.id = ++grainIds;
+            g.parent = v.id;
+            g.wait = (int) (random() * frames);
+            g.pitch = v.key + v.now[Pitch] + above[(int) (random() * 5.0)];
+            g.pan = std::clamp (v.now[Pan] + spread * (random() - 0.5), -1.0, 1.0);
+            g.drift = spread * (2.0 * random() - 1.0);
+            g.strength = loudness (v);
+            g.gain = 0.12 * g.strength * v.now[Level] * v.now[Level];
+            g.step = 1.0 / (values[GrainSize] * rate);
+            grains[next] = g;
+        }
+    }
+
+    // Each a sine under a smooth window, on its way to one side
+    void renderGrains (float* const* out, uint32_t frames)
+    {
+        for (auto& g : grains)
+        {
+            if (! g.on)
+                continue;
+
+            const double increment = std::min (0.45, 440.0 * std::pow (2.0, (g.pitch - 69.0) / 12.0) / rate);
+            const double angle = 0.125 * kTwoPi * (g.pan + 1.0), left = g.gain * std::cos (angle), right = g.gain * std::sin (angle);
+            const double toPan = std::clamp (g.pan + g.drift * frames / rate, -1.0, 1.0), toAngle = 0.125 * kTwoPi * (toPan + 1.0);
+            const double moveLeft = (g.gain * std::cos (toAngle) - left) / frames, moveRight = (g.gain * std::sin (toAngle) - right) / frames;
+            g.pan = toPan;
+
+            for (uint32_t s = 0; s < frames; ++s)
+            {
+                if (g.wait > 0) { --g.wait; continue; }
+
+                if ((g.age += g.step) >= 1.0)
+                {
+                    g.on = false;
+                    break;
+                }
+
+                const double x = std::sin (kTwoPi * g.phase) * g.window();
+                g.phase += increment;
+                if (g.phase >= 1.0) g.phase -= 1.0;
+                out[0][s] += (float) (x * (left + moveLeft * s));
+                out[1][s] += (float) (x * (right + moveRight * s));
+            }
+        }
+    }
+
     void show()
     {
         for (int n = 0; n < kVoices; ++n)
@@ -582,7 +707,7 @@ private:
     }
 
     // Times and the LFO's rate are finer towards their short end
-    static bool isFine (int i) { return i == Attack || i == Release || i == LfoRate; }
+    static bool isFine (int i) { return i == Attack || i == Release || i == LfoRate || i == GrainRate || i == GrainSize; }
 
     static double toSlider (int i, double v)
     {
@@ -796,6 +921,10 @@ private:
     std::array<Voice, kVoices> voices {};
     std::array<Seen, kVoices> seen {};
     std::vector<clap_event_note_t> ended;
+    std::array<Grain, kGrains> grains {};
+    int32_t grainIds = 0;
+    bool grainsTold = false;
+    uint64_t seed = 0x9e3779b97f4a7c15ull;
     uint64_t ages = 0;
     double lfoPhase = 0.0;
     std::atomic<double> lfoNow { 0.0 };
@@ -860,8 +989,9 @@ namespace
             *info = {};
             info->id = i + 1;
 
-            if (info->id == kLfoId)
+            if (i == kParams)
             {
+                info->id = kLfoId;
                 info->flags = CLAP_PARAM_IS_READONLY;
                 copyText (info->name, "Filter LFO");
                 copyText (info->module, "Filter LFO");
@@ -875,7 +1005,7 @@ namespace
                 info->flags |= CLAP_PARAM_IS_MODULATABLE | CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID | CLAP_PARAM_IS_MODULATABLE_PER_KEY
                              | CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL | CLAP_PARAM_IS_MODULATABLE_PER_PORT;
             copyText (info->name, kSpecs[i].name);
-            copyText (info->module, i < kVoiceParams ? "Voice" : i < LfoRate ? "Envelope" : "Filter LFO");
+            copyText (info->module, i < kVoiceParams ? "Voice" : i < LfoRate ? "Envelope" : i < GrainRate ? "Filter LFO" : "Grains");
             info->min_value = kSpecs[i].min;
             info->max_value = kSpecs[i].max;
             info->default_value = kSpecs[i].def;
@@ -890,7 +1020,7 @@ namespace
         },
         [] (const clap_plugin_t*, clap_id id, double v, char* text, uint32_t size)
         {
-            if (id < 1 || id > kLfoId) return false;
+            if (id != kLfoId && (id < 1 || id > kParams)) return false;
             const auto* unit = id == kLfoId ? "oct" : kSpecs[id - 1].unit;
             std::snprintf (text, size, *unit != 0 ? "%.3g %s" : "%.3g", v, unit);
             return true;
@@ -957,7 +1087,7 @@ namespace
 
     const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
 
-    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.2.0",
+    const clap_plugin_descriptor_t descriptor { CLAP_VERSION, "com.function-store.tdxclap.swarm", "Swarm", "Function Store", "", "", "", "0.3.0",
                                                 "A voice for every particle: the example instrument of TDXCLAP", features };
 
     const clap_plugin_factory_t factory {

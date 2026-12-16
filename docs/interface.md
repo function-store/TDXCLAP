@@ -176,7 +176,9 @@ What they return is not used. An error in one goes to the textport, and the oper
 | `data` | `bytes`: what the event holds after CLAP's header. Its layout is for the plugin's maker to say |
 | `seconds` | where in this cook's audio it happened |
 
-It is called after the cook's `onNoteEnd` calls. Swarm sends one, when [two voices come into tune](../README.md#swarm-the-example).
+It is called after the cook's `onNoteEnd` calls. Swarm sends two: when two voices come into tune, and a table of [all the voices it plays by itself](../README.md#swarm-the-example).
+
+Where a plugin sends one in every block, keep only `data` in the callback and unpack it where it is used, such as in a Script CHOP. A cook has one or two blocks, more at low frame rates, and only the last matters then.
 
 ## Rules
 

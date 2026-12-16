@@ -2,7 +2,8 @@
 import numpy as np
 
 # Swarm's parameters that the demo sets, and the demo's own that they follow
-PARAMETERS = {'Release': 'Release', 'Filter LFO Rate': 'Lforate', 'Filter LFO Depth': 'Lfodepth'}
+PARAMETERS = {'Release': 'Release', 'Filter LFO Rate': 'Lforate', 'Filter LFO Depth': 'Lfodepth',
+              'Grains': 'Grains', 'Grain Size': 'Grainsize'}
 EVENTS = 64  # how many of the latest in-tune events are kept
 
 
@@ -14,6 +15,7 @@ class SoundExt:
 		self.Changed = tdu.Dependency(0)               # the Script CHOP `ended` follows it
 		self.inTune = np.zeros((4, 2 * EVENTS), dtype=np.float32)  # Id, Time, Strength, Interval; two samples for each event
 		self.inTune[1] = -1000
+		self.Grains = tdu.Dependency(b'')              # Swarm's own voices, as it sent them. The Script CHOP `grains` follows it
 		self.Tuned = tdu.Dependency(0)                 # how many there have been. The Script CHOP `in_tune` follows it
 
 	def SetParameters(self):
