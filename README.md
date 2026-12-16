@@ -78,6 +78,8 @@ There are two ways, and both can be in one project:
 
 ### The CHOP
 
+`HostExample.toe`, beside the demo, is the smallest use of it: four notes in a table, a beat that plays one after the other, an LFO on Brightness, and no script.
+
 Put down a **CLAP Host** CHOP, set **File** to the `.clap`, and wire it to an Audio Device Out CHOP at the same sample rate. It cooks only when something asks for its output. **Display Plugin GUI** opens the plugin's own window; the plugin runs without it too.
 
 **From channels**, without a script:
@@ -156,6 +158,7 @@ The rest is in **[docs/interface.md](docs/interface.md)**.
 | `src/ClapCHOP.cpp` | the operator and its Python methods |
 | `component/ClapPlugin.tox` | the COMP. Its scripts are beside it, and inside it too |
 | `example/Swarm.cpp` | the example instrument, in one file, built as `Swarm.clap` |
+| `demo/HostExample.toe` | the CHOP by itself, in a small network |
 | `demo/SwarmDemo.toe` | the demo. Its scripts and shaders are in the folders beside it, which it reads when they change |
 | `test/HostCheck.cpp` | checks the host on Swarm without TouchDesigner: `ClapHostCheck.exe`. Its window opens and closes by itself, and is pictured in `window.bmp` |
 | `third_party/clap` | CLAP's headers (1.2.10, MIT), from [free-audio/clap](https://github.com/free-audio/clap) |

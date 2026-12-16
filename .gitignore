@@ -10,6 +10,7 @@ __pycache__/
 # The working copy of the demo, and what the tools used on it leave behind. demo/SwarmDemo.toe is the one for the repository
 demo/SwarmDemoDev*.toe
 demo/SwarmDemo.*.toe
+demo/HostExample.*.toe
 TDImportCache/
 externalizations.tsv
 *.tdxn
