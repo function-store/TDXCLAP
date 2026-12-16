@@ -118,7 +118,7 @@ Not tried: the keyboard in the window, a drag from one monitor to another, a hea
 
 ### What has to differ from the design above
 
-- **Parameters cannot follow the plugin.** The operator defines its parameters in `setupParameters()`, when it loads, and we found no call that adds or removes any later. So a COMP around the operator builds the custom parameters with Python after each load, from the list `params()` gives, and passes their values on. Built: [the ClapPlugin COMP](interface.md#the-clapplugin-comp). The operator works without it, through its methods and inputs.
+- **Parameters cannot follow the plugin.** The operator defines its parameters in `setupParameters()`, when it loads, and we found no call that adds or removes any later. Python cannot either: `appendCustomPage` exists on COMPs only, and in 2025.33070 the CHOP has no such method. So a COMP around the operator builds the custom parameters with Python after each load, from the list `params()` gives, and passes their values on. Built: [the ClapPlugin COMP](interface.md#the-clapplugin-comp). The operator works without it, through its methods and inputs.
 - **There is one CHOP output.** So read-only parameters go to the Info CHOP, one value a frame. Extra channels beside the audio, at its rate, would be the other way.
 - **Tempo comes through Python.** The API gives an operator the timeline's frame, but not its tempo, signature or whether it plays. The operator reads those from its own `time` in each cook.
 - **The notes DAT is a parameter, not a wired input.** A CHOP takes only CHOPs on its inputs.

@@ -1,4 +1,4 @@
-# What Swarm tells. The Callbacks DAT of the COMP `swarm`; op is the CLAP Host CHOP in it.
+# What Swarm tells. The Callbacks DAT of `ClapPlugin`; op is the CLAP Host CHOP in it.
 import struct
 
 
