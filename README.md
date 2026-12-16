@@ -78,7 +78,7 @@ There are two ways, and both can be in one project:
 
 ### The CHOP
 
-`HostExample.toe`, beside the demo, is the smallest use of it: four notes in a table, a beat that plays one after the other, an LFO on Brightness, and no script.
+`HostExample.toe`, beside the demo, is the smallest use of it: four notes in a table, a beat that plays one after the other, and an LFO on Brightness, all without a script. A few lines of Python list what Swarm tells: the notes that ended, and two voices in tune, which is an event of its own.
 
 Put down a **CLAP Host** CHOP, set **File** to the `.clap`, and wire it to an Audio Device Out CHOP at the same sample rate. It cooks only when something asks for its output. **Display Plugin GUI** opens the plugin's own window; the plugin runs without it too.
 
