@@ -482,6 +482,27 @@ bool ClapHost::noteExpression (int32_t noteId, int32_t expression, double value,
     return true;
 }
 
+void ClapHost::panic()
+{
+    // Notes that have not started yet never do
+    queue.erase (std::remove_if (queue.begin(), queue.end(), [] (auto& q)
+    {
+        const auto type = q.event.header.type;
+        return type == CLAP_EVENT_NOTE_ON || type == CLAP_EVENT_NOTE_OFF || type == CLAP_EVENT_NOTE_EXPRESSION;
+    }), queue.end());
+
+    for (auto& n : notes)
+    {
+        AnyEvent e {};
+        e.note = { { sizeof (clap_event_note_t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_IS_LIVE },
+                   n.id, 0, n.channel, n.key, 0.0 };
+        push (e, 0);
+        ended.push_back ({ n.id, n.key, n.channel, 0 });
+    }
+
+    notes.clear();
+}
+
 void ClapHost::setParam (clap_id paramId, double value, int64_t delay)
 {
     AnyEvent e {};

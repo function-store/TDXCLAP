@@ -209,6 +209,15 @@ namespace
         check (over == ids && host.notesSounding() == 0, "each of them ends, once", (double) over.size());
         check (inOrder, "in the order they ended");
 
+        // Panic: silence at once, also for notes that were still to come
+        host.noteOn (60, 0.8, 0, 0);
+        host.noteOn (64, 0.8, 0, 4000);
+        run (host, 3);
+        set (host, "Release", 0.6);
+        host.panic();
+        check (host.takeNoteEnds().size() == 2 && host.notesSounding() == 0 && peakOf (run (host, 20)) < 1.0e-6f, "panic ends every note at once");
+        check (value (host, "Release") == 0.6 && host.takeNoteEnds().empty(), "and leaves the parameters alone");
+
         // More notes than voices: those that give way have ended
         for (int i = 0; i < 300; ++i) host.noteOn (40 + i % 40, 0.1, 0, 0);
         run (host, 2);

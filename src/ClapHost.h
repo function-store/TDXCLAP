@@ -62,6 +62,7 @@ public:
     int32_t noteOn (int key, double velocity, int channel, int64_t delay);          // gives the note's id
     bool noteOff (int32_t noteId, int64_t delay);                                   // false: no such note
     bool noteExpression (int32_t noteId, int32_t expression, double value, int64_t delay);
+    void panic();                                                                   // every note ends at once
     void setParam (clap_id id, double value, int64_t delay);
 
     // Added to the parameter, which stays where it is. noteId -1: for every note. Otherwise for that note alone,

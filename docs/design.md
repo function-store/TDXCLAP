@@ -92,6 +92,7 @@ The operator in this repository hosts CLAP plugins in TouchDesigner 2025.33070, 
 - **The plugin's window opens**, owned by TouchDesigner's and drawn at the right size on a screen at 125%. It comes back after Reload Plugin, and closing it, or deleting the operator while it is open, does no harm. Frames stayed at 16.6 ms on average with it open and a hundred voices in it, the longest 18.3 ms.
 - **Two hosts play at once**, and one can be deleted while it plays (tried with a JUCE plugin).
 - **TouchDesigner does not give saved state back.** `saveData()` is called and its bytes are in the `.toe` and the `.tox`, but `loadData()` gets no entries (`getKeyCount()` is 0). It is the same in 2025.33230 and for a copied operator, and plain text fares no better than bytes. It looks like a TouchDesigner bug; we have not tried it with Derivative's own sample. Keeping the bytes in a COMP's storage works, through `saveState()` and `loadState()`.
+- **While a project opens, TouchDesigner shows a window that belongs to another thread.** A host that takes any window of the process for the main one decides it is on the wrong thread. Ours looks only among the windows of the thread it cooks on, and goes on looking until there is one.
 - **`mainWindowHandle` stays 0 in an operator that opens with its project**, not only for the first cooks: it was still 0 after 15 seconds. The host has to look the window up itself (`EnumWindows`).
 
 Plugins made with JUCE load too, and one was heard through an audio device.
@@ -164,7 +165,7 @@ The Audio VST CHOP (2025.33070) already has audio, the plugin's window, its para
 
 VST3 has note expressions too, so part of the first could be had without CLAP. The second, the third and modulation for one voice are more CLAP's own.
 
-**A demonstration:** particles that collide, each collision a voice. Where it is sets pan and brightness, its speed the pitch, and it fades when its note ends. Beside it the same scene through the Audio VST CHOP, where the particles share a few MIDI controls. Swarm was made for this: one C++ file, nothing to install, and its window shows the voices moving while the knobs stay put. A plugin by someone else should be in it too, so that it is not a case for an instrument of ours alone: Surge XT is free and open source and should take all of this in, which is still to be checked.
+**The demonstration** is `demo/SwarmDemo.toe`: particles fall on pads, and the first hit gives each a voice. Where it is sets the pan, how high it bounces the pitch, how fast it goes the brightness, and it goes when its note ends. With Per Voice off they all share the same modulation, which stands in for MIDI; the same scene through the Audio VST CHOP itself is still to be made. It kept 60 fps with about 70 voices and with about 240, each steered every frame, and of 328 particles followed, 327 went one frame after their note had ended. The end of the other was not seen, perhaps because it came as the count began. Swarm was made for this: one C++ file, nothing to install, and its window shows the voices moving while the knobs stay put. A plugin by someone else should be in it too, so that it is not a case for an instrument of ours alone: Surge XT is free and open source and should take all of this in, which is still to be checked.
 
 **Worth reporting on their own**, CLAP or not: `loadData()` gets nothing, and `mainWindowHandle` stays 0 (above). And of the Audio VST CHOP: it does not load a VST3 that comes as a folder, and a reload keeps running the old DLL.
 
@@ -172,6 +173,7 @@ VST3 has note expressions too, so part of the first could be had without CLAP. T
 
 1. The prototype: the thread, audio, a note with its tuning, reloading, state kept through storage, the plugin's window. Done (2026-12-16).
 2. `paramMod()`, for a whole plugin and for one note, `onNoteEnd` in a callbacks DAT, and Swarm to show them. Done (2026-12-16).
-3. The demonstration, with Swarm and then with a plugin by someone else.
-4. Custom events, out of Swarm first.
-5. A COMP around the operator, with the plugin's parameters, which also keeps its state.
+3. The demonstration with Swarm. Done (2026-12-16).
+4. The same with a plugin by someone else, and beside the Audio VST CHOP.
+5. Custom events, out of Swarm first.
+6. A COMP around the operator, with the plugin's parameters, which also keeps its state.

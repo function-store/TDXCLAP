@@ -25,20 +25,19 @@ namespace
         return w;
     }
 
-    // TouchDesigner's window. mainWindowHandle stays 0 in an operator that was loaded with its project, so it is looked up
+    // TouchDesigner's window, or null where this thread has none. mainWindowHandle stays 0 in an operator that was loaded
+    // with its project, so it is looked up. Only among this thread's windows: while a project opens, TouchDesigner shows
+    // one that belongs to another thread
     HWND appWindow (const OP_NodeInfo& node)
     {
-        if (node.mainWindowHandle != nullptr)
+        if (node.mainWindowHandle != nullptr && GetWindowThreadProcessId (node.mainWindowHandle, nullptr) == GetCurrentThreadId())
             return node.mainWindowHandle;
 
         HWND found = nullptr;
 
-        EnumWindows ([] (HWND w, LPARAM to) -> BOOL
+        EnumThreadWindows (GetCurrentThreadId(), [] (HWND w, LPARAM to) -> BOOL
         {
-            DWORD process = 0;
-            GetWindowThreadProcessId (w, &process);
-
-            if (process != GetCurrentProcessId() || ! IsWindowVisible (w) || GetWindow (w, GW_OWNER) != nullptr)
+            if (! IsWindowVisible (w) || GetWindow (w, GW_OWNER) != nullptr)
                 return TRUE;
 
             *reinterpret_cast<HWND*> (to) = w;
@@ -224,14 +223,13 @@ public:
             s->setString ((host.name() + " " + host.version()).c_str());
     }
 
-    int32_t getNumInfoCHOPChans (void*) override { return 19; }
+    int32_t getNumInfoCHOPChans (void*) override { return 17; }
 
     void getInfoCHOPChan (int32_t index, OP_InfoCHOPChan* chan, void*) override
     {
         const auto& s = host.stats();
         const std::pair<const char*, double> all[] = {
-            { "loaded", host.isLoaded() }, { "on_main_thread", onMainThread }, { "cook_thread", cookThread },
-            { "window_thread", windowThread }, { "cooks_before_window", cooksBeforeWindow },
+            { "loaded", host.isLoaded() }, { "on_main_thread", cookThread != 0 }, { "cooks_before_window", cooksBeforeWindow },
             { "blocks", (double) s.blocks }, { "samples", (double) s.samples }, { "slice_samples", sliceSamples },
             { "peak", peak }, { "milliseconds", milliseconds }, { "latency", host.latency() },
             { "note_ends", (double) s.noteEnds }, { "notes_out", (double) s.notesOut },
@@ -244,22 +242,18 @@ public:
 
 private:
     // CLAP wants a plugin made, and its window handled, on the thread the program's windows are served on
-    bool checkThread()
+    bool onWindowThread()
     {
         if (cookThread != 0 && cookThread == GetCurrentThreadId())
             return true; // known already
 
-        const auto window = appWindow (*node);
-
-        if (window == nullptr)
+        if (appWindow (*node) == nullptr)
         {
             ++cooksBeforeWindow;
             return false;
         }
 
         cookThread = GetCurrentThreadId();
-        windowThread = GetWindowThreadProcessId (window, nullptr);
-        onMainThread = cookThread == windowThread;
         return true;
     }
 
@@ -296,12 +290,12 @@ private:
 
     void sync (const OP_Inputs* inputs)
     {
-        if (! checkThread())
-            return; // TouchDesigner is still opening; its window comes within a few cooks
-
-        if (! onMainThread)
+        if (! onWindowThread())
         {
-            error = "CHOPs do not cook on the main thread here, so no plugin is loaded (CLAP needs it)";
+            // TouchDesigner's window comes within some cooks of a project opening
+            if (cooksBeforeWindow > 600)
+                error = "TouchDesigner's window is not served on the thread CHOPs cook on, so no plugin is loaded (CLAP needs it)";
+
             return;
         }
 
@@ -345,8 +339,7 @@ private:
     std::string error, windowError, stateOf;
     std::vector<char> state;
 
-    bool onMainThread = false;
-    unsigned long cookThread = 0, windowThread = 0;
+    unsigned long cookThread = 0; // 0: not found to be the window's yet
     int stateEntries = -1; // what loadData() was given; -1: it was not called
     int cooksBeforeWindow = 0, sliceSamples = 0;
     float peak = 0.0f;
@@ -402,6 +395,17 @@ namespace
 
         auto* c = loadedChop (self);
         return c != nullptr ? PyBool_FromLong (c->host.noteOff (noteId, samples (*c, delay))) : nullptr;
+    }
+
+    PyObject* panic (PyObject* self, PyObject*)
+    {
+        auto* c = loadedChop (self);
+
+        if (c == nullptr)
+            return nullptr;
+
+        c->host.panic();
+        Py_RETURN_NONE;
     }
 
     PyObject* noteExpression (PyObject* self, PyObject* args, PyObject* kw)
@@ -545,6 +549,7 @@ namespace
     PyMethodDef methods[] = {
         { "noteOn", (PyCFunction) (void*) noteOn, METH_VARARGS | METH_KEYWORDS, "noteOn(key, velocity=1.0, channel=0, delay=0.0) -> noteId. delay is in seconds from the start of the next cook's audio." },
         { "noteOff", (PyCFunction) (void*) noteOff, METH_VARARGS | METH_KEYWORDS, "noteOff(noteId, delay=0.0) -> bool. False when no such note is held." },
+        { "panic", panic, METH_NOARGS, "panic(). Every note ends at once, without its release." },
         { "noteExpression", (PyCFunction) (void*) noteExpression, METH_VARARGS | METH_KEYWORDS, "noteExpression(noteId, expression, value, delay=0.0) -> bool. expression: volume, pan, tuning (semitones), vibrato, expression, brightness, pressure." },
         { "setParam", (PyCFunction) (void*) setParam, METH_VARARGS | METH_KEYWORDS, "setParam(name, value, delay=0.0). In the parameter's own range, as params() gives it." },
         { "paramMod", (PyCFunction) (void*) paramMod, METH_VARARGS | METH_KEYWORDS, "paramMod(name, amount, noteId=None, delay=0.0) -> bool. Adds amount to the parameter and leaves the parameter where it is; 0 takes it away. With a noteId it is for that note alone, also while it fades. False when the note has ended." },

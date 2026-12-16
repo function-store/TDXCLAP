@@ -34,6 +34,12 @@ target_compile_options(Swarm PRIVATE /W4)
 target_compile_definitions(Swarm PRIVATE UNICODE _UNICODE)
 set_target_properties(Swarm PROPERTIES SUFFIX ".clap")
 
+# What demo/SwarmDemo.toe loads. Not part of a normal build: the operator cannot be replaced while the demo is open
+add_custom_target(demo
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_LIST_DIR}/demo/Plugins"
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ClapCHOP> $<TARGET_FILE:Swarm> "${CMAKE_CURRENT_LIST_DIR}/demo/Plugins"
+    DEPENDS ClapCHOP Swarm)
+
 add_executable(ClapHostCheck test/HostCheck.cpp)
 target_link_libraries(ClapHostCheck PRIVATE ClapHost)
 target_compile_definitions(ClapHostCheck PRIVATE NOMINMAX)

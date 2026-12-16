@@ -34,6 +34,8 @@ c.loadState(me.parent().fetch('clap'))
 
 **A project does not bring the plugin's state back by itself.** TouchDesigner saves it but does not hand it back on opening, so use `saveState()` and `loadState()` as above.
 
+`c.panic()` ends every note at once.
+
 When a note has stopped sounding, its release included, the **Callbacks DAT** is told:
 
 ```python
@@ -58,6 +60,20 @@ c.paramMod('Pitch', speed * 12, noteId=n)
 c.noteOff(n)                                      # it starts to fade; onNoteEnd says when to remove it
 ```
 
+## The demo
+
+![Particles bouncing off coloured pads, each with a voice of its own](docs/demo.png)
+
+```powershell
+cmake --build build --config Release --target demo
+```
+
+copies the operator and Swarm into `demo/Plugins`. Then open `demo/SwarmDemo.toe`; it plays at once, through the default audio device. TouchDesigner asks whether to allow the plugin the first time, and again after each new build of it.
+
+Particles fall on pads, one pad for each key. The first pad a particle hits gives it a note. From then on the particle steers that note: across is its pan, its height above the place it hit its pitch, its speed its brightness. When Swarm says the note has ended, the particle goes. Turn **Per Voice** off to hear what is lost when they all steer the same knobs, as on one MIDI channel. **Open Swarm** shows the same voices from the instrument's side.
+
+The particles are POPs: a Particle POP with its feedback loop, gravity from a Force Radial POP, and a Lookup Channel POP that brings the end of a note back to its particle. Only the bounce is a GLSL POP, since as a Math Mix it would need dozens of entries.
+
 ## Files
 
 | | |
@@ -66,6 +82,7 @@ c.noteOff(n)                                      # it starts to fade; onNoteEnd
 | `src/PluginWindow` | the window a plugin's interface sits in |
 | `src/ClapCHOP.cpp` | the operator and its Python methods |
 | `example/Swarm.cpp` | the example instrument, built as `Swarm.clap` |
+| `demo/SwarmDemo.toe` | the demo. Its scripts and its shader are the files beside it, which it reads when they change |
 | `test/HostCheck.cpp` | checks the host on Swarm without TouchDesigner: `ClapHostCheck.exe`. Its window opens and closes by itself, and is pictured in `window.bmp` |
 | `test/make_probe.py`, `test/probe.py` | makes `build/probe/ClapProbe.toe`, which tests the operator when opened, saves `ClapProbeSaved.toe` and quits. Open that one next to test reopening. Each writes a `.json` and a `.wav` beside itself |
 | `third_party/clap` | CLAP's headers (1.2.10, MIT), from [free-audio/clap](https://github.com/free-audio/clap) |
