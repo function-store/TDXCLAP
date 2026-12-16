@@ -709,6 +709,80 @@ namespace
         check (last().empty() && peakOf (run (host, 5)) < 1.0e-6f, "panic ends them too");
     }
 
+    // Events of the plugin's own, to the plugin: Swarm plays a table of grains. And the notes it sends: one for each grain
+    void checkBothWays (const std::wstring& path)
+    {
+        struct Play { float pitch, pan, level, size; };
+        const std::string space = "com.function-store.tdxclap.swarm";
+        ClapHost host;
+        std::string error;
+        host.load (path, 0, true, 48000.0, error);
+        const std::vector<Play> three { { 60.0f, -1.0f, 1.0f, 0.1f }, { 67.2f, 0.0f, 0.5f, 0.1f }, { 72.0f, 1.0f, 0.25f, 0.2f } };
+        auto send = [&] (const std::vector<Play>& rows, int64_t delay) { return host.sendEvent (space, 2, rows.data(), rows.size() * sizeof (Play), delay); };
+
+        // Every note goes on once and off once, in this order
+        auto paired = [] (const std::vector<ClapHost::NoteOut>& all)
+        {
+            std::map<int32_t, int> on;
+            for (auto& n : all)
+                if ((on[n.id] += n.on ? 1 : -1) != (n.on ? 1 : 0)) return false;
+            return std::all_of (on.begin(), on.end(), [] (auto& o) { return o.second == 0; });
+        };
+
+        check (! host.sendEvent ("com.example.other", 2, three.data(), 16, 0), "an event of a kind the plugin did not ask for is refused");
+        check (send (three, 1000) && peakOf (run (host, 1)) == 0.0f && host.takeNotesOut().empty(), "a table of grains waits for its time");
+        const auto x = run (host, 1); // samples 800 to 1599
+        auto notes = host.takeNotesOut();
+        check (peakOf (x) > 0.0f && notes.size() == 3, "then all of them sound, and each is sent as a note", (double) notes.size());
+        check (notes.size() == 3 && notes[0].on && notes[0].key == 60 && notes[1].key == 67 && notes[2].key == 72 && notes[0].velocity == 1.0 && notes[2].velocity == 0.25, "with its key and level");
+        check (notes.size() == 3 && notes[0].offset == 200 && notes[2].offset == 200, "at its sample", notes.empty() ? -1.0 : (double) notes[0].offset);
+        run (host, 15);
+        auto more = host.takeNotesOut();
+        check (more.size() == 3 && ! more[0].on && ! more[2].on, "and goes off when it has ended", (double) more.size());
+        notes.insert (notes.end(), more.begin(), more.end());
+        check (paired (notes) && peakOf (run (host, 5)) == 0.0f && host.notesSounding() == 0, "on and off once each, and none of them counts as a note of ours");
+
+        // Nonsense from outside
+        const float nan = std::nanf ("");
+        host.sendEvent (space, 2, nullptr, 0, 0);
+        host.sendEvent (space, 2, "abc", 3, 0);
+        host.sendEvent (space, 99, three.data(), 16, 0);
+        send ({ { nan, 0.0f, 1.0f, 0.1f }, { 1.0e30f, -50.0f, 90.0f, -1.0f } }, 0);
+        send (std::vector<Play> (5000, { 60.0f, 0.0f, 0.1f, 0.1f }), 0);
+        const float loud = peakOf (run (host, 30));
+        notes = host.takeNotesOut();
+        check (std::isfinite (loud) && notes.size() == 2 * 128 && paired (notes), "broken and oversized tables do no harm", (double) notes.size());
+
+        // With notes of its own going on and off, some cut short
+        set (host, "Grains", 20.0);
+        std::vector<ClapHost::NoteOut> all;
+        auto keep = [&] { const auto n = host.takeNotesOut(); all.insert (all.end(), n.begin(), n.end()); };
+
+        for (int i = 0; i < 200; ++i)
+        {
+            if (i % 10 == 0) host.noteOn (40 + i % 37, 0.8, 0, 0);
+            if (i % 90 == 89) host.panic();
+            if (i % 7 == 0) send (three, i);
+            run (host, 1);
+            keep();
+        }
+
+        check (! paired (all), "some are still on now");
+        host.setSampleRate (44100.0, error);
+        keep();
+        check (all.size() > 200 && paired (all), "when the plugin stops, those still on go off", (double) all.size());
+
+        // An event of the plugin's own is not mistaken for a note when notes are dropped
+        host.takeNotesOut();
+        set (host, "Grains", 0.0);
+        send (three, 0);
+        host.panic();
+        run (host, 1);
+        check (host.takeNotesOut().size() == 3, "panic drops notes, not these events");
+        host.unload();
+        check (host.takeNotesOut().size() == 3 && ! send (three, 0), "nor is there anyone to take one after unloading");
+    }
+
     void picture (HWND w, const wchar_t* file)
     {
         RECT r {};
@@ -875,6 +949,7 @@ int wmain (int argc, wchar_t** argv)
     checkParams (path, state);
     checkCustomEvents (path);
     checkGrains (path);
+    checkBothWays (path);
     checkWindow (host);
 
     check (host.setSampleRate (44100.0, error), "runs at another sample rate");

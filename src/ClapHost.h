@@ -36,6 +36,10 @@ public:
     // A note the plugin has finished with, `offset` samples after the start of the process() it happened in
     struct NoteEnd { int32_t id; int16_t key, channel; int64_t offset; std::optional<int> voice; };
 
+    // A note the plugin plays itself, for whoever listens. Each that goes on goes off once, also when the plugin stops before
+    // it said so. id: the plugin's own number for it, -1 if it gave none
+    struct NoteOut { bool on; int32_t id; int16_t key, channel; double velocity; int64_t offset; };
+
     // An event of the plugin's own, in a space it asked for by name. data is what comes after CLAP's header
     struct CustomEvent { std::string space; uint16_t type; std::vector<char> data; int64_t offset; };
 
@@ -85,12 +89,16 @@ public:
     void panic();                                                                   // every note ends at once
     void setParam (clap_id id, double value, int64_t delay);
 
+    // An event of the plugin's own, to the plugin. data is what comes after CLAP's header. false: it has not asked for this space
+    bool sendEvent (const std::string& space, uint16_t type, const void* data, size_t size, int64_t delay);
+
     // Added to the parameter, which stays where it is. noteId -1: for every note. Otherwise for that note alone,
     // which can still be steered after its note-off, for as long as it sounds
     bool paramMod (clap_id id, double amount, int32_t noteId, int64_t delay);
 
     // The notes that stopped sounding since this was last called. A note still there when the plugin stops counts too
     std::vector<NoteEnd> takeNoteEnds();
+    std::vector<NoteOut> takeNotesOut();         // those played since this was last called
     std::vector<CustomEvent> takeCustomEvents(); // those sent since this was last called
     std::vector<ParamChange> takeParamChanges(); // the same, the last of each parameter. Read-only ones are not among them
 
@@ -136,11 +144,19 @@ private:
         clap_event_param_mod_t mod;
     };
 
-    struct Queued { int64_t at; AnyEvent event; };
+    // own: an event of the plugin's own, header and all, in eights of bytes as it has to be aligned. event then has its header only
+    struct Queued
+    {
+        int64_t at;
+        AnyEvent event;
+        std::vector<uint64_t> own;
+        clap_event_header_t& header() { return own.empty() ? event.header : *reinterpret_cast<clap_event_header_t*> (own.data()); }
+    };
+
     struct Note { int32_t id; int16_t key, channel; bool released; std::optional<int> voice; };
     struct Port { std::vector<std::vector<float>> data; std::vector<float*> pointers; };
 
-    void push (const AnyEvent& e, int64_t delay);
+    void push (const AnyEvent& e, int64_t delay, std::vector<uint64_t> own = {});
     bool activate (std::string& error);
     void deactivate();
     void dropQueuedNotes(); // those that have not started yet never do
@@ -148,6 +164,9 @@ private:
     void customEvent (const clap_event_header_t& e, int64_t offset);
     void paramMoved (const clap_event_param_value_t& e, int64_t offset);
     void noteEnded (const clap_event_note_t& e, int64_t offset);
+    void noteOutOn (const NoteOut& n);
+    void noteOutOff (const NoteOut& n); // -1 for its id, key or channel: any
+    void midiOut (const clap_event_midi_t& e, int64_t offset);
     void makePorts (bool isInput, std::vector<Port>& ports, std::vector<clap_audio_buffer_t>& buffers);
 
     static const void* CLAP_ABI getExtension (const clap_host_t*, const char* id);
@@ -171,9 +190,10 @@ private:
     int64_t starts = 0;
 
     std::vector<Queued> queue;   // sorted by time
-    std::vector<AnyEvent> block; // those of the block being processed
+    std::vector<Queued> block;   // those of the block being processed
     std::vector<Note> notes;     // until the plugin says they have ended
     std::vector<NoteEnd> ended;
+    std::vector<NoteOut> notesOut, heldOut; // heldOut: those on now
     std::vector<std::string> spaces; // the event spaces plugins asked for: the first is number 1, as 0 is CLAP's own
     std::vector<CustomEvent> custom;
     std::vector<Port> inPorts, outPorts;

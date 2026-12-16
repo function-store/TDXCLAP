@@ -11,6 +11,11 @@ def onNoteEnd(op, noteId, key, channel, seconds, voice):
 	return
 
 
+def onNoteOut(op, on, noteId, key, velocity, channel, seconds):
+	parent().ext.ClapPluginExt.Tell('onNoteOut', op, on, noteId, key, velocity, channel, seconds)
+	return
+
+
 def onCustomEvent(op, space, type, data, seconds):
 	parent().ext.ClapPluginExt.Tell('onCustomEvent', op, space, type, data, seconds)
 	return

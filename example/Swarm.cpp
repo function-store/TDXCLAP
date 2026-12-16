@@ -5,7 +5,8 @@
 //  - A voice tells the host when it has stopped sounding, its release included (CLAP_EVENT_NOTE_END).
 //  - Two voices that come into tune with each other are reported, in an event of Swarm's own: see InTuneEvent.
 //  - It has voices the host never asked for: short grains that scatter from each note. One event in each block tells
-//    the host about all of them: see GrainsEvent.
+//    the host about all of them: see GrainRow. Each is sent as a note too, for another instrument to play.
+//  - The host can have grains of its own played, any number in one event: see PlayRow.
 //  - One slow oscillator (LFO) moves the low-pass filter of every voice. The read-only parameter Filter LFO says where it is.
 //    It runs free, or keeps to the host's beat.
 //
@@ -77,9 +78,22 @@ namespace
         float age;     // 0 to 1 of its life
     };
 
+    // And one the host may send: play these grains. The rows follow the header, as many as fit the event's size. They start
+    // at the event's time. Where there is no room for another grain, the rest are not played
+    constexpr uint16_t kPlayGrains = 2;
+
+    struct PlayRow
+    {
+        float pitch; // as a MIDI key, with its fraction
+        float pan;   // -1 left, 1 right
+        float level; // 0 to 1
+        float size;  // seconds, in the range of Grain Size
+    };
+
     struct Grain
     {
         bool on = false;
+        bool told = false;           // has its note gone out?
         int32_t id = 0, parent = -1; // parent: the id of the note it comes from
         int wait = 0;                // samples until it starts
         double pitch = 60.0, pan = 0.0, drift = 0.0, strength = 0.0, gain = 0.0, phase = 0.0, age = 0.0, step = 0.0;
@@ -140,7 +154,7 @@ public:
         for (int i = 0; i < kParams; ++i)
             values[i] = kSpecs[i].def;
 
-        ended.reserve (4 * kVoices);
+        ended.reserve (4 * kVoices + 4 * kGrains);
     }
 
     ~Swarm() { closeGui(); }
@@ -214,7 +228,12 @@ public:
     void handle (const clap_event_header_t* e)
     {
         if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
+        {
+            if (e->space_id == space && e->type == kPlayGrains)
+                playGrains (*e);
+
             return;
+        }
 
         switch (e->type)
         {
@@ -233,7 +252,10 @@ public:
                         if (e->type == CLAP_EVENT_NOTE_OFF) { v.released = true; continue; }
 
                         endVoice (v, e->time);
-                        for (auto& g : grains) g.on = g.on && g.parent != v.id;
+
+                        for (auto& g : grains)
+                            if (g.on && g.parent == v.id)
+                                endGrain (g, e->time);
                     }
 
                 break;
@@ -682,6 +704,50 @@ private:
     }
 
     // Each a sine under a smooth window, on its way to one side
+    void playGrains (const clap_event_header_t& e)
+    {
+        const auto* rows = reinterpret_cast<const PlayRow*> (&e + 1);
+        const size_t count = (e.size - sizeof (e)) / sizeof (PlayRow);
+
+        for (size_t i = 0, next = 0; i < count; ++i)
+        {
+            const auto& r = rows[i];
+
+            if (! std::isfinite (r.pitch) || ! std::isfinite (r.pan) || ! std::isfinite (r.level) || ! std::isfinite (r.size))
+                continue;
+
+            while (next < kGrains && grains[next].on) ++next;
+
+            if (next == kGrains)
+                return;
+
+            Grain g;
+            g.on = true;
+            g.id = ++grainIds;
+            g.wait = (int) e.time;
+            g.pitch = std::clamp ((double) r.pitch, 0.0, 127.0);
+            g.pan = std::clamp ((double) r.pan, -1.0, 1.0);
+            g.strength = std::clamp ((double) r.level, 0.0, 1.0);
+            g.gain = 0.12 * g.strength * values[Level] * values[Level];
+            g.step = 1.0 / (std::clamp ((double) r.size, kSpecs[GrainSize].min, kSpecs[GrainSize].max) * rate);
+            grains[next] = g;
+        }
+    }
+
+    // A grain is a note to the host, with the nearest key
+    void tellGrain (Grain& g, bool on, uint32_t time)
+    {
+        g.told = on;
+        ended.push_back ({ { sizeof (clap_event_note_t), time, CLAP_CORE_EVENT_SPACE_ID, (uint16_t) (on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0 },
+                           g.id, 0, 0, (int16_t) std::clamp (std::lround (g.pitch), 0l, 127l), on ? g.strength : 0.0 });
+    }
+
+    void endGrain (Grain& g, uint32_t time)
+    {
+        g.on = false;
+        if (g.told) tellGrain (g, false, time);
+    }
+
     void renderGrains (float* const* out, uint32_t frames)
     {
         for (auto& g : grains)
@@ -698,10 +764,11 @@ private:
             for (uint32_t s = 0; s < frames; ++s)
             {
                 if (g.wait > 0) { --g.wait; continue; }
+                if (! g.told) tellGrain (g, true, s);
 
                 if ((g.age += g.step) >= 1.0)
                 {
-                    g.on = false;
+                    endGrain (g, s);
                     break;
                 }
 
@@ -1001,13 +1068,13 @@ namespace
         } };
 
     const clap_plugin_note_ports_t notePorts {
-        [] (const clap_plugin_t*, bool isInput) -> uint32_t { return isInput ? 1 : 0; },
+        [] (const clap_plugin_t*, bool) -> uint32_t { return 1; },
         [] (const clap_plugin_t*, uint32_t index, bool isInput, clap_note_port_info_t* info)
         {
-            if (! isInput || index != 0) return false;
+            if (index != 0) return false;
             *info = {};
             info->id = 1;
-            copyText (info->name, "Notes");
+            copyText (info->name, isInput ? "Notes" : "Grains");
             info->supported_dialects = info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
             return true;
         } };

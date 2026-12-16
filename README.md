@@ -118,9 +118,15 @@ def onNoteEnd(op, noteId, key, channel, seconds, voice):
 	return  # the note is silent, its release included. voice: the Id from the Voices input
 
 
+def onNoteOut(op, on, noteId, key, velocity, channel, seconds):
+	return  # the plugin plays a note itself, such as an arpeggiator's
+
+
 def onCustomEvent(op, space, type, data, seconds):
 	return  # something of the plugin's own
 ```
+
+**Events of the plugin's own** go the other way too, with `sendEvent(space, type, data)`.
 
 **Tempo:** the plugin follows TouchDesigner's timeline, with its tempo and signature, or runs by itself with **Custom Playhead**.
 

@@ -6,6 +6,7 @@
 - **Modulation that leaves the knob alone.** Its window marks where every voice is on a slider, while the slider stays put.
 - **The end of a voice.** It says when a note has gone silent, its release included.
 - **A look inside.** A read-only parameter shows where its LFO is, two voices that come into tune are reported, and so is every grain it plays by itself.
+- **Both ways.** It sends each grain as a note, for another instrument to play, and plays tables of grains that the host sends.
 
 Each voice is a saw through a low-pass filter.
 
@@ -31,7 +32,7 @@ The first four can be modulated, for all voices or for one.
 
 ## Its events
 
-They come to [`onCustomEvent`](interface.md#oncustomevent) in the space `com.function-store.tdxclap.swarm`.
+Their space is `com.function-store.tdxclap.swarm`. Types 0 and 1 come to [`onCustomEvent`](interface.md#oncustomevent), type 2 goes the other way with [`sendEvent`](interface.md#events-of-the-plugins-own).
 
 ### Type 0: two voices in tune
 
@@ -68,11 +69,26 @@ One row for each grain, 128 at most.
 
 It comes once for every block of audio, so twice a frame at 60 fps, and once more without rows when the last grain has gone.
 
+### Type 2: play these grains
+
+```python
+rows = np.array([[60, -0.5, 1, 0.3], [67, 0.5, 0.8, 0.3]], '<f4')
+op('claphost1').sendEvent('com.function-store.tdxclap.swarm', 2, rows.tobytes())
+```
+
+One row for each grain: its pitch as a MIDI key with its fraction, its pan from -1 to 1, its level from 0 to 1, and its length in seconds, 0.02 to 2. They start together, at the event's `delay`, and need no note and no **Grains**. Those there is no room for among the 128 are not played. They belong to no note, so `panic()` does not cut them short.
+
+## The notes it sends
+
+Every grain is also a note, to [`onNoteOut`](interface.md#onnoteout): on when it starts, off when it ends. `noteId` is the grain's `Id` in the table, `key` the nearest to its pitch, and `velocity` its level at its loudest.
+
 ## For an instrument of your own
 
 **A value that is always moving**, such as an LFO or a level: make it a read-only parameter. It becomes a channel without a script, here and in other hosts that show such parameters.
 
 **Something that happens:** send an event when it does, as with two voices in tune.
+
+**Something for another instrument to play:** send notes, which any host understands, as the grains do.
 
 **Everything that sounds**, with whatever qualities your instrument has: send one event with a table, a row for each voice, as with the grains. In TouchDesigner the callback only keeps the newest, and a Script CHOP unpacks it once a frame into one sample for each, ready for a CHOP to POP. Both are short: [swarm_callbacks.py](../demo/sound/swarm_callbacks.py) and [grains_callbacks.py](../demo/sound/grains_callbacks.py).
 

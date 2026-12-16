@@ -288,6 +288,7 @@ void ClapHost::unload()
     stateExt = nullptr;
     module.reset(); // after the plugin: this may unload its code
     queue.clear();
+    spaces.clear();
     custom.clear();
     moved.clear();
     known.clear();
@@ -335,12 +336,16 @@ void ClapHost::deactivate()
         ended.push_back ({ n.id, n.key, n.channel, 0, n.voice });
 
     notes.clear();
+    noteOutOff ({ false, -1, -1, -1, 0.0, 0 });
 }
 
 void ClapHost::dropQueuedNotes()
 {
     queue.erase (std::remove_if (queue.begin(), queue.end(), [] (auto& q)
     {
+        if (! q.own.empty())
+            return false;
+
         const auto type = q.event.header.type;
         return type == CLAP_EVENT_NOTE_ON || type == CLAP_EVENT_NOTE_OFF || type == CLAP_EVENT_NOTE_EXPRESSION
             || (type == CLAP_EVENT_PARAM_MOD && q.event.mod.note_id >= 0);
@@ -463,10 +468,11 @@ void ClapHost::makePorts (bool isInput, std::vector<Port>& ports, std::vector<cl
 }
 
 //==============================================================================
-void ClapHost::push (const AnyEvent& e, int64_t delay)
+void ClapHost::push (const AnyEvent& e, int64_t delay, std::vector<uint64_t> own)
 {
-    const Queued q { position + std::max<int64_t> (0, delay), e };
-    queue.insert (std::upper_bound (queue.begin(), queue.end(), q, [] (auto& a, auto& b) { return a.at < b.at; }), q);
+    Queued q { position + std::max<int64_t> (0, delay), e, std::move (own) };
+    const auto place = std::upper_bound (queue.begin(), queue.end(), q, [] (auto& a, auto& b) { return a.at < b.at; });
+    queue.insert (place, std::move (q));
 }
 
 ClapHost::Note* ClapHost::findNote (int32_t noteId)
@@ -502,6 +508,79 @@ int32_t ClapHost::noteOn (int key, double velocity, int channel, int64_t delay, 
                n.id, 0, n.channel, n.key, velocity };
     push (e, delay);
     return n.id;
+}
+
+void ClapHost::noteOutOn (const NoteOut& n)
+{
+    constexpr size_t kMostHeld = 1024; // for plugins that never let go
+
+    if (n.key < 0 || n.key > 127)
+        return;
+
+    if (heldOut.size() >= kMostHeld)
+    {
+        auto oldest = heldOut.front();
+        heldOut.erase (heldOut.begin());
+        oldest.on = false;
+        oldest.velocity = 0.0;
+        oldest.offset = n.offset;
+        notesOut.push_back (oldest);
+    }
+
+    ++counted.notesOut;
+    heldOut.push_back (n);
+    notesOut.push_back (n);
+}
+
+void ClapHost::noteOutOff (const NoteOut& n)
+{
+    auto is = [] (int given, int its) { return given < 0 || given == its; };
+
+    heldOut.erase (std::remove_if (heldOut.begin(), heldOut.end(), [&] (auto& h)
+    {
+        if (! is (n.id, h.id) || ! is (n.key, h.key) || ! is (n.channel, h.channel))
+            return false;
+
+        notesOut.push_back ({ false, h.id, h.key, h.channel, n.velocity, n.offset });
+        return true;
+    }), heldOut.end());
+}
+
+// Plugins made for other formats first often send their notes as MIDI
+void ClapHost::midiOut (const clap_event_midi_t& e, int64_t offset)
+{
+    const int kind = e.data[0] & 0xf0;
+
+    if (kind != 0x80 && kind != 0x90)
+    {
+        ++counted.otherOut;
+        return;
+    }
+
+    const bool on = kind == 0x90 && e.data[2] > 0; // a note-on without velocity is a note-off
+    const NoteOut n { on, -1, (int16_t) (e.data[1] & 0x7f), (int16_t) (e.data[0] & 0x0f), (e.data[2] & 0x7f) / 127.0, offset };
+    on ? noteOutOn (n) : noteOutOff (n);
+}
+
+std::vector<ClapHost::NoteOut> ClapHost::takeNotesOut() { return std::exchange (notesOut, {}); }
+
+bool ClapHost::sendEvent (const std::string& space, uint16_t type, const void* data, size_t size, int64_t delay)
+{
+    const auto at = std::find (spaces.begin(), spaces.end(), space);
+
+    if (at == spaces.end())
+        return false;
+
+    AnyEvent e {};
+    e.header = { (uint32_t) (sizeof (e.header) + size), 0, (uint16_t) (at - spaces.begin() + 1), type, CLAP_EVENT_IS_LIVE };
+    std::vector<uint64_t> own ((e.header.size + 7) / 8);
+    std::memcpy (own.data(), &e.header, sizeof (e.header));
+
+    if (size > 0)
+        std::memcpy (reinterpret_cast<char*> (own.data()) + sizeof (e.header), data, size);
+
+    push (e, delay, std::move (own));
+    return true;
 }
 
 std::vector<ClapHost::CustomEvent> ClapHost::takeCustomEvents() { return std::exchange (custom, {}); }
@@ -644,17 +723,17 @@ void ClapHost::process (const float* const* in, uint32_t numIn, float* const* ou
 
         for (; taken < queue.size() && queue[taken].at < position + n; ++taken)
         {
-            block.push_back (queue[taken].event);
-            block.back().header.time = (uint32_t) std::max<int64_t> (0, queue[taken].at - position);
+            block.push_back (std::move (queue[taken]));
+            block.back().header().time = (uint32_t) std::max<int64_t> (0, block.back().at - position);
         }
 
         queue.erase (queue.begin(), queue.begin() + (std::ptrdiff_t) taken);
 
         const clap_input_events_t inEvents {
             &block,
-            [] (const clap_input_events_t* l) { return (uint32_t) static_cast<std::vector<AnyEvent>*> (l->ctx)->size(); },
+            [] (const clap_input_events_t* l) { return (uint32_t) static_cast<std::vector<Queued>*> (l->ctx)->size(); },
             [] (const clap_input_events_t* l, uint32_t i) -> const clap_event_header_t* {
-                return &(*static_cast<std::vector<AnyEvent>*> (l->ctx))[i].header; } };
+                return &(*static_cast<std::vector<Queued>*> (l->ctx))[i].header(); } };
 
         struct Out { ClapHost& host; uint32_t start; } to { *this, start };
 
@@ -664,11 +743,20 @@ void ClapHost::process (const float* const* in, uint32_t numIn, float* const* ou
             {
                 auto& o = *static_cast<Out*> (l->ctx);
                 auto& s = o.host.counted;
+                const int64_t at = (int64_t) o.start + e->time;
 
-                if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)  { ++s.customOut; o.host.customEvent (*e, (int64_t) o.start + e->time); }
-                else if (e->type == CLAP_EVENT_NOTE_END)      { ++s.noteEnds; o.host.noteEnded (*reinterpret_cast<const clap_event_note_t*> (e), (int64_t) o.start + e->time); }
-                else if (e->type == CLAP_EVENT_NOTE_ON)       ++s.notesOut;
-                else if (e->type == CLAP_EVENT_PARAM_VALUE)   { ++s.paramsOut; o.host.paramMoved (*reinterpret_cast<const clap_event_param_value_t*> (e), (int64_t) o.start + e->time); }
+                auto note = [&] (bool on)
+                {
+                    const auto& n = *reinterpret_cast<const clap_event_note_t*> (e);
+                    return NoteOut { on, n.note_id, n.key, n.channel, n.velocity, at };
+                };
+
+                if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)  { ++s.customOut; o.host.customEvent (*e, at); }
+                else if (e->type == CLAP_EVENT_NOTE_END)      { ++s.noteEnds; o.host.noteEnded (*reinterpret_cast<const clap_event_note_t*> (e), at); }
+                else if (e->type == CLAP_EVENT_NOTE_ON)       o.host.noteOutOn (note (true));
+                else if (e->type == CLAP_EVENT_NOTE_OFF || e->type == CLAP_EVENT_NOTE_CHOKE) o.host.noteOutOff (note (false));
+                else if (e->type == CLAP_EVENT_MIDI)          o.host.midiOut (*reinterpret_cast<const clap_event_midi_t*> (e), at);
+                else if (e->type == CLAP_EVENT_PARAM_VALUE)   { ++s.paramsOut; o.host.paramMoved (*reinterpret_cast<const clap_event_param_value_t*> (e), at); }
                 else                                          ++s.otherOut;
 
                 return true;

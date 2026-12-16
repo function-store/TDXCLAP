@@ -126,6 +126,7 @@ public:
         sliceSamples = out->numSamples;
         milliseconds = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - before).count();
         tellNoteEnds();
+        tellNotesOut();
         tellCustomEvents();
         tellParams();
     }
@@ -460,6 +461,22 @@ private:
         }
     }
 
+    // onNoteOut() in the Callbacks DAT, for each note the plugin plays itself: once when it goes on and once when it goes off
+    void tellNotesOut()
+    {
+        for (const auto& n : host.takeNotesOut())
+        {
+            auto* args = node->context->createArgumentsTuple (6, nullptr);
+            PyTuple_SET_ITEM (args, 1, PyBool_FromLong (n.on));
+            PyTuple_SET_ITEM (args, 2, n.id >= 0 ? PyLong_FromLong (n.id) : Py_NewRef (Py_None));
+            PyTuple_SET_ITEM (args, 3, PyLong_FromLong (n.key));
+            PyTuple_SET_ITEM (args, 4, PyFloat_FromDouble (n.velocity));
+            PyTuple_SET_ITEM (args, 5, PyLong_FromLong (n.channel));
+            PyTuple_SET_ITEM (args, 6, PyFloat_FromDouble ((double) n.offset / rate));
+            call ("onNoteOut", args);
+        }
+    }
+
     // onCustomEvent() in the Callbacks DAT, once for each event of the plugin's own
     void tellCustomEvents()
     {
@@ -745,6 +762,37 @@ namespace
         return PyBool_FromLong (c->host.paramMod (p->id, amount, (int32_t) noteId, samples (*c, delay)));
     }
 
+    PyObject* sendEvent (PyObject* self, PyObject* args, PyObject* kw)
+    {
+        static const char* names[] = { "space", "type", "data", "delay", nullptr };
+        const char* space = nullptr;
+        int type = 0;
+        Py_buffer data {};
+        double delay = 0.0;
+
+        if (! PyArg_ParseTupleAndKeywords (args, kw, "si|y*d", const_cast<char**> (names), &space, &type, &data, &delay))
+            return nullptr;
+
+        PyObject* given = nullptr;
+
+        if (type < 0 || type > UINT16_MAX)
+            PyErr_SetString (PyExc_ValueError, "type is 0 to 65535");
+        else if (data.len > (1 << 24))
+            PyErr_SetString (PyExc_ValueError, "data is 16 MB at most");
+        else if (auto* c = loadedChop (self))
+        {
+            if (c->host.sendEvent (space, (uint16_t) type, data.buf, (size_t) data.len, samples (*c, delay)))
+                given = Py_NewRef (Py_None);
+            else
+                PyErr_Format (PyExc_KeyError, "The plugin has not asked for events of the kind '%s'", space);
+        }
+
+        if (data.obj != nullptr)
+            PyBuffer_Release (&data);
+
+        return given;
+    }
+
     PyObject* saveState (PyObject* self, PyObject*)
     {
         auto* c = loadedChop (self);
@@ -841,6 +889,7 @@ namespace
         { "noteExpression", (PyCFunction) (void*) noteExpression, METH_VARARGS | METH_KEYWORDS, "noteExpression(noteId, expression, value, delay=0.0) -> bool. expression: volume, pan, tuning (semitones), vibrato, expression, brightness, pressure." },
         { "setParam", (PyCFunction) (void*) setParam, METH_VARARGS | METH_KEYWORDS, "setParam(name, value, delay=0.0). name: the parameter's name, or its id. In the parameter's own range, as params() gives it." },
         { "paramMod", (PyCFunction) (void*) paramMod, METH_VARARGS | METH_KEYWORDS, "paramMod(name, amount, noteId=None, delay=0.0) -> bool. Adds amount to the parameter and leaves the parameter where it is; 0 takes it away. With a noteId it is for that note alone, also while it fades. False when the note has ended." },
+        { "sendEvent", (PyCFunction) (void*) sendEvent, METH_VARARGS | METH_KEYWORDS, "sendEvent(space, type, data=b'', delay=0.0). An event of the plugin's own kind, to the plugin. What goes into data is for the plugin's maker to say. KeyError when the plugin has not asked the host for that space." },
         { "saveState", saveState, METH_NOARGS, "saveState() -> bytes. Everything the plugin is, for loadState()." },
         { "loadState", loadState, METH_VARARGS, "loadState(bytes) -> bool. False when the plugin would not take it." },
         { "params", params, METH_NOARGS, "params() -> list of dicts: id, name, module, min, max, default, value, modulatable, perNote, readOnly, hidden, stepped, labels." },
@@ -862,6 +911,14 @@ namespace
         "	# noteId - what noteOn() gave\n"
         "	# seconds - where in this cook's audio it ended\n"
         "	# voice - its Id in the Voices input, or None for a note from noteOn()\n"
+        "	return\n"
+        "\n"
+        "def onNoteOut(op, on, noteId, key, velocity, channel, seconds):\n"
+        "	# The plugin plays a note itself, such as an arpeggiator's. Each comes twice: when it goes on, and when it goes off.\n"
+        "	#\n"
+        "	# on - True or False\n"
+        "	# noteId - the plugin's own number for it, or None. Not one from noteOn()\n"
+        "	# seconds - where in this cook's audio it happened\n"
         "	return\n"
         "\n"
         "def onCustomEvent(op, space, type, data, seconds):\n"

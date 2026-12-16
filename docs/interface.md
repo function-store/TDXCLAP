@@ -129,6 +129,22 @@ Parameters go by name, and the first of that name is taken. The `id` from `param
 | `stepped` | does it have whole numbers only? |
 | `labels` | the names of its choices, from `min` up, where it is a list. Otherwise `None` |
 
+### Events of the plugin's own
+
+| Method | Gives | Notes |
+| --- | --- | --- |
+| `sendEvent(space, type, data=b'', delay=0.0)` | `None` | `space` is the name of the kind of events, `type` the event's number in it, 0 to 65535, and `data` the `bytes` it holds after CLAP's header. All three are for the plugin's maker to say |
+
+It is the other way of [`onCustomEvent`](#oncustomevent), for what neither notes nor parameters can say, such as a table in one piece. The plugin has to have asked the host for the space (`clap.event-registry`), otherwise it is a `KeyError`. Whether the plugin does anything with the event, it does not say.
+
+```python
+import numpy as np
+
+# Swarm plays these grains: pitch, pan, level, seconds
+rows = np.array([[60, -0.5, 1, 0.3], [67, 0.5, 0.8, 0.3]], '<f4')
+op('claphost1').sendEvent('com.function-store.tdxclap.swarm', 2, rows.tobytes())
+```
+
 ### State
 
 | Method | Gives | Notes |
@@ -161,6 +177,10 @@ def onLoad(op, restored):
 
 
 def onNoteEnd(op, noteId, key, channel, seconds, voice):
+	return
+
+
+def onNoteOut(op, on, noteId, key, velocity, channel, seconds):
 	return
 
 
@@ -201,6 +221,36 @@ What they return is not used. An error in one goes to the textport, and the oper
 - It is also called for notes cut off by `panic()`, a reload, another file or another sample rate. `seconds` is then 0.
 - It depends on the plugin saying when a note ends (`CLAP_EVENT_NOTE_END`). One that never does gives no callback for a note that fades out by itself.
 
+### onNoteOut
+
+**When:** the plugin plays a note itself, as an arpeggiator or a sequencer does. Each comes twice, when it goes on and when it goes off.
+
+| Argument | What it is |
+| --- | --- |
+| `on` | `True` or `False` |
+| `noteId` | the plugin's own number for the note, or `None`. It is not one from `noteOn`, and the methods do not take it |
+| `key`, `channel` | the note's |
+| `velocity` | 0 to 1 |
+| `seconds` | where in this cook's audio it happened |
+
+- Every note that goes on goes off once, also when the plugin is reloaded or stopped in between.
+- Notes a plugin sends as MIDI come here too. Other MIDI, such as controllers and pitch bend, does not, nor do note expressions.
+- It is called after the cook's `onNoteEnd` calls.
+
+To have another plugin play them, a cook later:
+
+```python
+playing = {}
+
+
+def onNoteOut(op, on, noteId, key, velocity, channel, seconds):
+	other = op.parent().op('claphost2')
+	if on:
+		playing[noteId, key, channel] = other.noteOn(key, velocity, channel, delay=seconds)
+	elif (noteId, key, channel) in playing:
+		other.noteOff(playing.pop((noteId, key, channel)), delay=seconds)
+```
+
 ### onCustomEvent
 
 **When:** the plugin has sent an event of its own, of a kind CLAP does not have. It is for things that happen, and for tables, such as one row for each voice. A single value that is always moving is better as a read-only parameter, which comes out as a [channel](#read-only-parameters).
@@ -212,7 +262,7 @@ What they return is not used. An error in one goes to the textport, and the oper
 | `data` | `bytes`: what the event holds after CLAP's header. Its layout is for the plugin's maker to say |
 | `seconds` | where in this cook's audio it happened |
 
-It is called after the cook's `onNoteEnd` calls. Swarm sends two: when two voices come into tune, and a table of all the voices it plays by itself. [swarm.md](swarm.md#its-events) has their layout.
+It is called after the cook's `onNoteEnd` and `onNoteOut` calls. [`sendEvent`](#events-of-the-plugins-own) is the other way. Swarm sends two: when two voices come into tune, and a table of all the voices it plays by itself. [swarm.md](swarm.md#its-events) has their layout.
 
 Where a plugin sends one in every block, keep only `data` in the callback and unpack it where it is used, such as in a Script CHOP. At 60 fps and 48 kHz a cook has two blocks, and only the last matters then.
 
@@ -263,7 +313,7 @@ Both come after the cook's other callbacks.
 | `latency` | the plugin's own, in samples. Not made up for |
 | `notes_sounding` | notes not ended yet, with those still waiting on their `delay` |
 | `note_ends` | note ends the plugin has sent since it loaded |
-| `notes_out`, `params_out` | notes and parameter changes the plugin has sent. The notes are only counted so far |
+| `notes_out`, `params_out` | notes and parameter changes the plugin has sent. |
 | `state_restored` | 1 if the plugin took its state back when it last loaded |
 | `playing`, `tempo`, `beats` | what the plugin was told at the start of the last cook. `beats` counts quarter notes |
 | `window_open` | 1 while the plugin's window is open |
@@ -298,6 +348,4 @@ What a plugin shows and nobody may set, such as a meter or an LFO, comes after t
 
 ## Not there yet
 
-- a callback for notes the plugin sends
-- custom events to the plugin
 - a menu of the plugins in a file
