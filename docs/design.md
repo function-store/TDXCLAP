@@ -35,7 +35,7 @@ CLAP says which calls belong on the main thread (creating, activating, parameter
 
 ### Events in
 
-All three of these feed one event list, sorted by time:
+All of these feed one event list, sorted by time:
 
 1. **Python**:
    ```python
@@ -49,7 +49,8 @@ All three of these feed one event list, sorted by time:
    ```
    `delay`, in seconds from the start of the next cook's audio, puts the event on the right sample. Without it, the event goes at the start.
 2. **A notes DAT input**, one row per event: `time`, `type` (on, off, choke, expression, mod), `note_id`, `key`, `channel`, `velocity`, `param`, `value`. Good for sequences built in a table.
-3. **A modulation CHOP input**: each channel named after a parameter id is sent as `CLAP_EVENT_PARAM_MOD` whenever it changes, at the sample where it changed. It is modulation, so the plugin's knob stays where it was.
+3. **A modulation CHOP input**: each channel named after a parameter id is sent as `CLAP_EVENT_PARAM_MOD` whenever it changes, at the sample where it changed. It is modulation, so the plugin's knob stays where it was. Built, by the parameter's name.
+4. **A voices CHOP input**: one sample for each voice, with its id, gate, key and velocity, and a channel for each parameter it steers. This is what particles and instances need, and it takes no Python. Built; the [interface](interface.md#input-2-voices) has the channels.
 
 **Events at the same time.** A note-on and the expressions that shape it arrive with the same timestamp, in an order the host chooses. TouchDesigner should send the note-on first and its expressions right after, at the same time, every time. The documentation should say so, because a plugin that sets a voice up when its note starts depends on it.
 
@@ -57,7 +58,7 @@ All three of these feed one event list, sorted by time:
 
 - A **callbacks DAT** with one function per kind:
   ```python
-  def onNoteEnd(op, noteId, key, channel, seconds): ...  # this one is built
+  def onNoteEnd(op, noteId, key, channel, seconds, voice): ...  # this one is built
   def onParamValue(op, paramId, value, seconds): ...  # the plugin's own UI moved a knob
   def onCustomEvent(op, space, type, data, seconds): ...
   ```
@@ -159,7 +160,7 @@ Derivative's headers may only be used with TouchDesigner, and have to keep their
 
 1. The prototype: the thread, audio, a note with its tuning, reloading, state kept through storage, the plugin's window. Done (2026-12-16).
 2. `paramMod()`, for a whole plugin and for one note, `onNoteEnd` in a callbacks DAT, and Swarm to show them. Done (2026-12-16).
-3. The demonstration with Swarm. Done (2026-12-16).
+3. The demonstration with Swarm, then voices and modulation straight from channels, and the demonstration without a script that runs every frame. Done (2026-12-16).
 4. The same with a plugin by someone else, and beside the Audio VST CHOP.
 5. Custom events, out of Swarm first.
 6. A COMP around the operator, with the plugin's parameters, which also keeps its state.

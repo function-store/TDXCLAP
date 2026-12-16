@@ -1,13 +1,13 @@
 # TDXCLAP
 
-A CLAP host for TouchDesigner, as a custom CHOP, with a small instrument that shows what it is for. A prototype. It loads a `.clap`, gives its audio out as channels, and takes notes, parameters and modulation from Python.
+A CLAP host for TouchDesigner, as a custom CHOP, with a small instrument that shows what it is for. A prototype. It loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python.
 
 For TouchDesigner 2025 (built against 2025.33070, Python 3.11), on Windows. It has no custom events, transport or parameter page yet.
 
 | | |
 | --- | --- |
 | [docs/why-clap.md](docs/why-clap.md) | what CLAP would bring to TouchDesigner, on one page |
-| [docs/interface.md](docs/interface.md) | the operator's parameters, Python methods and callbacks |
+| [docs/interface.md](docs/interface.md) | the operator's parameters, inputs, Python methods and callbacks |
 | [docs/design.md](docs/design.md) | how a host should work, how this one is built and what testing it showed |
 
 ## Why CLAP
@@ -33,6 +33,18 @@ Copy `build/Release/ClapCHOP.dll` into a `Plugins` folder beside the `.toe`. Tou
 
 Put down a **CLAP Host** CHOP, set **File** to the `.clap`, and wire it to an Audio Device Out CHOP at the same sample rate. It cooks only when something asks for its output. **Display Plugin GUI** opens the plugin's own window; the plugin runs without it too.
 
+**From channels**, without a script:
+
+| Input | |
+| --- | --- |
+| Audio | for the plugin to work on |
+| Voices | one sample for each voice: `Id`, `Gate`, `Key`, `Velocity`, and channels named after parameters, such as `Pan`, for that voice alone |
+| Modulation | channels named after parameters, for all voices. The knobs stay where they are |
+
+So particles go through a POP to CHOP into Voices, and each has a voice of its own.
+
+**From Python:**
+
 ```python
 c = op('claphost1')
 n = c.noteOn(60, velocity=0.8)           # gives the note's id
@@ -46,24 +58,24 @@ me.parent().store('clap', c.saveState()) # keeps everything the plugin is
 c.loadState(me.parent().fetch('clap'))
 ```
 
-**A project does not bring the plugin's state back by itself.** TouchDesigner saves it but does not hand it back on opening, so use `saveState()` and `loadState()` as above.
+**A project does not bring the plugin's state back by itself.** TouchDesigner saves it but does not hand it back on opening, so keep it with `saveState()`, and give it back with `loadState()` in the `onLoad` callback.
 
 `c.panic()` ends every note at once.
 
 When a note has stopped sounding, its release included, the **Callbacks DAT** is told:
 
 ```python
-def onNoteEnd(op, noteId, key, channel, seconds):
-	return
+def onNoteEnd(op, noteId, key, channel, seconds, voice):
+	return  # voice: the Id from the Voices input
 ```
 
-Every parameter, method, callback and Info CHOP channel, and how long a note's id is good, is in **[docs/interface.md](docs/interface.md)**.
+Every parameter, input, method, callback and Info CHOP channel, and how long a note's id is good, is in **[docs/interface.md](docs/interface.md)**.
 
 ## Swarm, the example
 
 `Swarm.clap` is an instrument in one C++ file that needs nothing but CLAP's headers. It is there to show what CLAP has and MIDI has not:
 
-- **A voice for every particle.** Up to 256 notes, each with its own Pitch, Pan, Brightness and Level through `paramMod(..., noteId=n)`, also when they share a key.
+- **A voice for every particle.** Up to 256 notes, each with its own Pitch, Pan, Brightness and Level through the Voices input or `paramMod(..., noteId=n)`, also when they share a key.
 - **Modulation that leaves the knob alone.** Its window marks where every voice is on a slider, while the slider stays put.
 - **The end of a voice.** `onNoteEnd` comes when the release is over, so a particle can live as long as its sound.
 
@@ -86,7 +98,15 @@ copies the operator and Swarm into `demo/Plugins`. Then open `demo/SwarmDemo.toe
 
 Particles fall on pads, one pad for each key. The first pad a particle hits gives it a note. From then on the particle steers that note: across is its pan, its height above the place it hit its pitch, its speed its brightness. When Swarm says the note has ended, the particle goes. Turn **Per Voice** off to hear what is lost when they all steer the same knobs, as on one MIDI channel. **Open Swarm** shows the same voices from the instrument's side.
 
-The particles are POPs: a Particle POP with its feedback loop, gravity from a Force Radial POP, and a Lookup Channel POP that brings the end of a note back to its particle. Only the bounce is a GLSL POP, since as a Math Mix it would need dozens of entries.
+Inside `SwarmDemo` are three parts, wired together:
+
+| | |
+| --- | --- |
+| **Particles** | The pads and the particle loop, in POPs. Takes in how many notes have ended for each particle, and lets a particle go when its note has |
+| **Sound** | **Where CLAP is.** Attributes named after Swarm's parameters go through a POP to CHOP into Voices. With Per Voice off, their average goes into Modulation instead |
+| **Visuals** | Glow, trails, the light on the pads, and the picture. Knows nothing of the sound |
+
+No script runs every frame. Python is there for when the plugin loads, when a note ends, and for Release, Clear and Open Swarm. Two steps are GLSL POPs, the bounce and the light on the pads: both compare every particle with every pad, which a Math Mix cannot do in a few entries.
 
 ## Resources
 
@@ -109,10 +129,11 @@ The particles are POPs: a Particle POP with its feedback loop, gravity from a Fo
 | | |
 | --- | --- |
 | `src/ClapHost` | the host. Knows nothing of TouchDesigner |
+| `src/Inputs` | turns the Voices and Modulation tables into notes and modulation. Knows nothing of TouchDesigner either |
 | `src/PluginWindow` | the window a plugin's interface sits in |
 | `src/ClapCHOP.cpp` | the operator and its Python methods |
 | `example/Swarm.cpp` | the example instrument, built as `Swarm.clap` |
-| `demo/SwarmDemo.toe` | the demo. Its scripts and its shader are the files beside it, which it reads when they change |
+| `demo/SwarmDemo.toe` | the demo. Its scripts and shaders are in the folders beside it, which it reads when they change |
 | `test/HostCheck.cpp` | checks the host on Swarm without TouchDesigner: `ClapHostCheck.exe`. Its window opens and closes by itself, and is pictured in `window.bmp` |
 | `third_party/clap` | CLAP's headers (1.2.10, MIT), from [free-audio/clap](https://github.com/free-audio/clap) |
 

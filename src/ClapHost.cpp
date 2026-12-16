@@ -262,6 +262,8 @@ bool ClapHost::activate (std::string& error)
 {
     active = plugin->activate (plugin, rate, 1, kMaxBlock);
 
+    ++starts;
+
     if (! active)
         error = "The plugin would not run at " + std::to_string ((int) rate) + " Hz";
 
@@ -283,10 +285,22 @@ void ClapHost::deactivate()
     active = processing = false;
 
     // Their sound is gone, and the plugin will say no more about them
+    dropQueuedNotes();
+
     for (auto& n : notes)
-        ended.push_back ({ n.id, n.key, n.channel, 0 });
+        ended.push_back ({ n.id, n.key, n.channel, 0, n.voice });
 
     notes.clear();
+}
+
+void ClapHost::dropQueuedNotes()
+{
+    queue.erase (std::remove_if (queue.begin(), queue.end(), [] (auto& q)
+    {
+        const auto type = q.event.header.type;
+        return type == CLAP_EVENT_NOTE_ON || type == CLAP_EVENT_NOTE_OFF || type == CLAP_EVENT_NOTE_EXPRESSION
+            || (type == CLAP_EVENT_PARAM_MOD && q.event.mod.note_id >= 0);
+    }), queue.end());
 }
 
 bool ClapHost::setSampleRate (double sampleRate, std::string& error)
@@ -428,15 +442,15 @@ void ClapHost::noteEnded (const clap_event_note_t& e, int64_t offset)
     if (it == notes.end())
         return;
 
-    ended.push_back ({ it->id, it->key, it->channel, offset });
+    ended.push_back ({ it->id, it->key, it->channel, offset, it->voice });
     notes.erase (it);
 }
 
 std::vector<ClapHost::NoteEnd> ClapHost::takeNoteEnds() { return std::exchange (ended, {}); }
 
-int32_t ClapHost::noteOn (int key, double velocity, int channel, int64_t delay)
+int32_t ClapHost::noteOn (int key, double velocity, int channel, int64_t delay, std::optional<int> voice)
 {
-    const Note n { nextNoteId++, (int16_t) key, (int16_t) channel, false };
+    const Note n { nextNoteId++, (int16_t) key, (int16_t) channel, false, voice };
     notes.push_back (n);
 
     AnyEvent e {};
@@ -484,12 +498,7 @@ bool ClapHost::noteExpression (int32_t noteId, int32_t expression, double value,
 
 void ClapHost::panic()
 {
-    // Notes that have not started yet never do
-    queue.erase (std::remove_if (queue.begin(), queue.end(), [] (auto& q)
-    {
-        const auto type = q.event.header.type;
-        return type == CLAP_EVENT_NOTE_ON || type == CLAP_EVENT_NOTE_OFF || type == CLAP_EVENT_NOTE_EXPRESSION;
-    }), queue.end());
+    dropQueuedNotes();
 
     for (auto& n : notes)
     {
@@ -497,7 +506,7 @@ void ClapHost::panic()
         e.note = { { sizeof (clap_event_note_t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_IS_LIVE },
                    n.id, 0, n.channel, n.key, 0.0 };
         push (e, 0);
-        ended.push_back ({ n.id, n.key, n.channel, 0 });
+        ended.push_back ({ n.id, n.key, n.channel, 0, n.voice });
     }
 
     notes.clear();
@@ -513,7 +522,7 @@ void ClapHost::setParam (clap_id paramId, double value, int64_t delay)
 
 bool ClapHost::paramMod (clap_id paramId, double amount, int32_t noteId, int64_t delay)
 {
-    Note all { -1, -1, -1, false };
+    Note all { -1, -1, -1, false, {} };
     const auto* n = noteId < 0 ? &all : findNote (noteId);
 
     if (n == nullptr)

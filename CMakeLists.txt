@@ -14,7 +14,7 @@ if(NOT EXISTS "${TD_DIR}/Samples/CPlusPlus/CHOPWithPythonClass/CHOP_CPlusPlusBas
     message(FATAL_ERROR "No TouchDesigner headers under ${TD_DIR}: set TD_DIR to an installed 2025 build")
 endif()
 
-add_library(ClapHost STATIC src/ClapHost.cpp src/ClapHost.h src/PluginWindow.cpp src/PluginWindow.h)
+add_library(ClapHost STATIC src/ClapHost.cpp src/ClapHost.h src/Inputs.cpp src/Inputs.h src/PluginWindow.cpp src/PluginWindow.h)
 target_include_directories(ClapHost PUBLIC src "${CLAP_INCLUDE}")
 target_compile_options(ClapHost PRIVATE /W4)
 target_compile_definitions(ClapHost PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)

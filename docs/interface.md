@@ -3,14 +3,14 @@
 Everything the operator takes and gives, as it works now (version 0.1). What a host inside TouchDesigner could offer beyond this is in [design.md](design.md), and why it would be worth having in [why-clap.md](why-clap.md).
 
 - [Parameters](#parameters)
-- [Input and output](#input-and-output)
+- [Output and inputs](#output-and-inputs)
 - [Python methods](#python-methods)
 - [Callbacks](#callbacks)
 - [Rules](#rules)
 - [Info CHOP](#info-chop)
 - [Not there yet](#not-there-yet)
 
-The operator's type is `claphostCHOP`, its label **CLAP Host**.
+The operator's type is `ClaphostCHOP`, its label **CLAP Host**.
 
 ## Parameters
 
@@ -26,11 +26,40 @@ The operator's type is `claphostCHOP`, its label **CLAP Host**.
 
 They take effect when the operator next cooks.
 
-## Input and output
+## Output and inputs
 
 **Output:** one channel for each of the plugin's audio outputs, `chan1`, `chan2` and so on, time-sliced at Sample Rate. With no plugin loaded, two silent channels.
 
-**Input 1, optional:** audio for the plugin. Channels go to the plugin's inputs in order; those that are missing are silent, those left over are not used. The input has to run at Sample Rate, otherwise it is not heard and the operator shows a warning.
+All three inputs are optional.
+
+### Input 1: Audio
+
+Audio for the plugin. Channels go to the plugin's inputs in order; those that are missing are silent, those left over are not used. The input has to run at Sample Rate, otherwise it is not heard and the operator shows a warning.
+
+### Input 2: Voices
+
+**One sample for each voice**, such as a POP to CHOP gives for particles. The operator plays and ends the notes itself, so this needs no Python.
+
+| Channel | Without it | |
+| --- | --- | --- |
+| `Id` | the sample's number | Which voice this is. Has to stay the same while the voice lives. The order of the samples does not matter |
+| `Gate` | 1 | Above 0 the note is held. Back at 0 it is let go |
+| `Key` | 60 | 0 to 127. Read when the note starts |
+| `Velocity` | 1 | 0 to 1. Read when the note starts |
+| `Channel` | 0 | 0 to 15. Read when the note starts |
+| a parameter's name, such as `Pan` | | Modulation of that parameter for this voice alone, in the parameter's own units. Also while the voice is fading |
+
+- A voice whose sample is gone is let go.
+- Values are read once a cook, and modulation is sent only where it has changed.
+- After `panic()` a voice plays again once its gate has been down and up. After a reload, gates that are up play again at once.
+
+### Input 3: Modulation
+
+**One channel for each parameter**, named after it. Its value is added to the parameter for all voices, and the knob stays where it is. With several samples they are spread over the cook's audio, with at most one change every 64 samples.
+
+### Names
+
+Upper and lower case, spaces and punctuation do not matter in a parameter's name: `filtercutoff` finds **Filter Cutoff**. A channel that goes away takes its modulation with it. Where no parameter has that name, or the plugin does not let it be modulated, the operator shows a warning and uses the other channels.
 
 ## Python methods
 
@@ -89,36 +118,50 @@ A project does not bring the state back by itself ([why](design.md#what-the-prot
 
 ```python
 comp.store('clap', op('claphost1').saveState())     # before the project is saved
-op('claphost1').loadState(comp.fetch('clap'))       # once the plugin has loaded
+op('claphost1').loadState(comp.fetch('clap'))       # in onLoad()
 ```
 
 ## Callbacks
 
-There is one. Put it in the Callbacks DAT:
+Put them in the Callbacks DAT. Both are optional.
 
 ```python
-def onNoteEnd(op, noteId, key, channel, seconds):
+def onLoad(op, restored):
+	return
+
+
+def onNoteEnd(op, noteId, key, channel, seconds, voice):
 	return
 ```
+
+What they return is not used. An error in one goes to the textport, and the operator carries on.
+
+### onLoad
+
+**When:** a plugin has loaded, before its first sound. Also after a reload. This is the place for `setParam` and `loadState`.
+
+`restored` is `True` if the plugin was given back the state it had before a reload.
+
+### onNoteEnd
 
 **When:** a note has stopped sounding, its release included. Once for each note.
 
 | Argument | |
 | --- | --- |
 | `op` | the CLAP Host CHOP |
-| `noteId` | what `noteOn` gave |
-| `key`, `channel` | the note's, as given to `noteOn` |
+| `noteId` | the note's id, as `noteOn` gives it |
+| `key`, `channel` | the note's |
 | `seconds` | where in this cook's audio it ended, from the start of it |
+| `voice` | the `Id` from the Voices input, or `None` for a note from `noteOn` |
 
-- It is called at the end of the cook, after the audio has been made. What it returns is not used.
+- It is called at the end of the cook, after the audio has been made.
 - It may play new notes. They start with the next cook.
 - It is also called for notes cut off by `panic()`, a reload, another file or another sample rate. `seconds` is then 0.
-- An error in it goes to the textport, and the operator carries on.
 - It depends on the plugin saying when a note ends (`CLAP_EVENT_NOTE_END`). One that never does gives no callback for a note that fades out by itself.
 
 ## Rules
 
-**When a plugin is there.** It loads in the operator's first cook, and the operator cooks only when something asks for its output. Until then the methods raise `RuntimeError`. In a project that has just opened this can take some frames, so try again rather than once at the start.
+**When a plugin is there.** It loads in the operator's first cook, and the operator cooks only when something asks for its output. Until then the methods raise `RuntimeError`. In a project that has just opened this can take some frames, so do what it needs at the start in `onLoad`.
 
 **How long a note id is good.** From `noteOn` until `onNoteEnd`, so through the release as well: `paramMod` and `noteExpression` still reach a note that is fading. After that they give `False`, which is harmless. An id is not used again while the operator exists, also not after a reload.
 
@@ -135,7 +178,7 @@ def onNoteEnd(op, noteId, key, channel, seconds):
 - the state is kept, if it is the same plugin as before
 - an open window comes back
 
-**Another Sample Rate** ends every note, but the plugin stays loaded and its parameters stay where they are. One flaw: a note that was still waiting on its `delay` is reported as ended and then plays all the same. Call `panic()` first.
+**Another Sample Rate** ends every note, but the plugin stays loaded and its parameters stay where they are. Notes still waiting on their `delay` are dropped.
 
 **Many notes.** Up to 1024 notes that were let go are followed. Beyond that the oldest is forgotten without a callback. This is for plugins that never report the end of a note.
 
@@ -161,7 +204,7 @@ def onNoteEnd(op, noteId, key, channel, seconds):
 
 ## Not there yet
 
-- the plugin's parameters as TouchDesigner parameters, or channels that modulate them
+- the plugin's parameters as TouchDesigner parameters
 - a callback when a knob is turned in the plugin's window, or for notes it sends
 - custom events, and tempo and transport
 - a menu of the plugins in a file

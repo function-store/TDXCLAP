@@ -1,9 +1,11 @@
-// A CLAP host as a TouchDesigner CHOP: audio out (and in), notes and parameters from Python, note ends to a callbacks DAT.
+// A CLAP host as a TouchDesigner CHOP: audio out (and in), voices and modulation from CHOPs, all of it from Python too,
+// note ends to a callbacks DAT.
 // A prototype: no custom events. See docs/design.md.
 #include <Python.h>
 
 #include "CHOP_CPlusPlusBase.h"
 #include "ClapHost.h"
+#include "Inputs.h"
 
 #include <windows.h>
 
@@ -91,9 +93,15 @@ public:
         const auto before = std::chrono::steady_clock::now();
         host.idle();
 
+        if (std::exchange (hasLoaded, false))
+            tellLoad();
+
+        voiceInput.apply (host, table (inputs->getInputCHOP (1)));
+        modulationInput.apply (host, table (inputs->getInputCHOP (2)), out->numSamples);
+
         std::vector<const float*> in;
 
-        if (const auto* chop = inputs->getNumInputs() > 0 ? inputs->getInputCHOP (0) : nullptr)
+        if (const auto* chop = inputs->getInputCHOP (0))
         {
             fitsInput = chop->numSamples == out->numSamples;
 
@@ -114,6 +122,14 @@ public:
         sliceSamples = out->numSamples;
         milliseconds = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - before).count();
         tellNoteEnds();
+    }
+
+    void inputConnectorLabel (int index, OP_InputLabel* label, void*) override
+    {
+        static const char* names[] = { "Audio", "Voices", "Modulation" };
+
+        if (index >= 0 && index < 3)
+            label->label->setString (names[index]);
     }
 
     //==========================================================================
@@ -214,7 +230,11 @@ public:
         if (! windowError.empty())
             w->setString (windowError.c_str());
         else if (! fitsInput)
-            w->setString ("The input's sample rate has to match Sample Rate. It is not heard.");
+            w->setString ("The audio input's sample rate has to match Sample Rate. It is not heard.");
+        else if (! voiceInput.problem().empty())
+            w->setString (("Voices: " + voiceInput.problem()).c_str());
+        else if (! modulationInput.problem().empty())
+            w->setString (("Modulation: " + modulationInput.problem()).c_str());
     }
 
     void getInfoPopupString (OP_String* s, void*) override
@@ -257,23 +277,54 @@ private:
         return true;
     }
 
+    static Table table (const OP_CHOPInput* chop)
+    {
+        Table t;
+
+        if (chop != nullptr)
+        {
+            t.samples = chop->numSamples;
+
+            for (int c = 0; c < chop->numChannels; ++c)
+            {
+                t.names.push_back (chop->getChannelName (c));
+                t.data.push_back (chop->getChannelData (c));
+            }
+        }
+
+        return t;
+    }
+
+    void call (const char* name, PyObject* args)
+    {
+        auto* given = node->context->callPythonCallback (name, args, nullptr, nullptr);
+        Py_DECREF (args);
+        Py_XDECREF (given);
+
+        if (given == nullptr && PyErr_Occurred() != nullptr)
+            PyErr_Print(); // to the textport
+    }
+
+    // onLoad() in the Callbacks DAT, before the plugin makes its first sound
+    void tellLoad()
+    {
+        auto* args = node->context->createArgumentsTuple (1, nullptr);
+        PyTuple_SET_ITEM (args, 1, PyBool_FromLong (stateRestored));
+        call ("onLoad", args);
+    }
+
     // onNoteEnd() in the Callbacks DAT, once for each note. It may play new ones
     void tellNoteEnds()
     {
         for (const auto& n : host.takeNoteEnds())
         {
-            auto* args = node->context->createArgumentsTuple (4, nullptr);
+            auto* args = node->context->createArgumentsTuple (5, nullptr);
             PyTuple_SET_ITEM (args, 1, PyLong_FromLong (n.id));
             PyTuple_SET_ITEM (args, 2, PyLong_FromLong (n.key));
             PyTuple_SET_ITEM (args, 3, PyLong_FromLong (n.channel));
             PyTuple_SET_ITEM (args, 4, PyFloat_FromDouble ((double) n.offset / rate));
-
-            auto* given = node->context->callPythonCallback ("onNoteEnd", args, nullptr, nullptr);
-            Py_DECREF (args);
-            Py_XDECREF (given);
-
-            if (given == nullptr && PyErr_Occurred() != nullptr)
-                PyErr_Print(); // to the textport
+            PyTuple_SET_ITEM (args, 5, n.voice ? PyLong_FromLong (*n.voice) : Py_NewRef (Py_None));
+            call ("onNoteEnd", args);
         }
     }
 
@@ -323,6 +374,8 @@ private:
 
         if (! state.empty() && stateOf == host.id())
             stateRestored = host.loadState (state);
+
+        hasLoaded = true;
     }
 
     struct Source
@@ -335,7 +388,9 @@ private:
 
     const OP_NodeInfo* node;
     Source source;
-    bool wantsReload = false, wantsWindow = false, fitsInput = true, stateRestored = false;
+    VoiceInput voiceInput;
+    ModulationInput modulationInput;
+    bool wantsReload = false, wantsWindow = false, fitsInput = true, stateRestored = false, hasLoaded = false;
     std::string error, windowError, stateOf;
     std::vector<char> state;
 
@@ -561,11 +616,18 @@ namespace
     const char* callbacks =
         "# Callbacks of the CLAP Host CHOP.\n"
         "\n"
-        "def onNoteEnd(op, noteId, key, channel, seconds):\n"
+        "def onLoad(op, restored):\n"
+        "	# A plugin has loaded, and has not made a sound yet: the place for setParam() and loadState().\n"
+        "	#\n"
+        "	# restored - True after a reload that gave the plugin its state back\n"
+        "	return\n"
+        "\n"
+        "def onNoteEnd(op, noteId, key, channel, seconds, voice):\n"
         "	# A note has stopped sounding, its release included. Also called for notes cut off by a reload.\n"
         "	#\n"
         "	# noteId - what noteOn() gave\n"
         "	# seconds - where in this cook's audio it ended\n"
+        "	# voice - its Id in the Voices input, or None for a note from noteOn()\n"
         "	return\n";
 }
 
@@ -582,7 +644,7 @@ extern "C"
         op.opIcon->setString ("CLP");
         op.authorName->setString ("Function Store");
         op.minInputs = 0;
-        op.maxInputs = 1;
+        op.maxInputs = 3;
         op.pythonVersion->setString (PY_VERSION);
         op.pythonMethods = methods;
         op.pythonCallbacksDAT = callbacks;

@@ -1,17 +1,20 @@
+# The demo's own parameters. Most are read where they are used; these need something done.
+
 def onValueChange(par, prev):
-	demo = parent().ext.SwarmDemoExt
 	if par.name == 'Release':
-		demo.SetRelease()
-	elif par.name == 'Pervoice':
-		demo.SetPervoice()
-	elif par.name == 'Keys':
-		demo.Clear()
+		try:
+			parent().op('Sound').ext.SoundExt.SetRelease()
+		except RuntimeError:  # nothing is loaded yet: onLoad() does it then
+			pass
 	return
 
 
 def onPulse(par):
 	if par.name == 'Openswarm':
-		parent().op('clap').par.Displaygui.pulse()
+		parent().op('Sound/clap').par.Displaygui.pulse()
 	elif par.name == 'Clear':
-		parent().ext.SwarmDemoExt.Clear()
+		parent().op('Sound/clap').panic()
+		particle = parent().op('Particles/particle')
+		particle.par.initializepulse.pulse()
+		particle.par.startpulse.pulse()
 	return

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,7 @@ public:
     };
 
     // A note the plugin has finished with, `offset` samples after the start of the process() it happened in
-    struct NoteEnd { int32_t id; int16_t key, channel; int64_t offset; };
+    struct NoteEnd { int32_t id; int16_t key, channel; int64_t offset; std::optional<int> voice; };
 
     static constexpr uint32_t kMaxBlock = 512;
 
@@ -59,7 +60,8 @@ public:
 
     // Events, `delay` samples after the start of the next process(). Those at the same sample keep the order
     // they were given in, so a note's expressions follow its note-on.
-    int32_t noteOn (int key, double velocity, int channel, int64_t delay);          // gives the note's id
+    // noteOn gives the note's id. voice is the caller's own number for it, which comes back when it ends
+    int32_t noteOn (int key, double velocity, int channel, int64_t delay, std::optional<int> voice = {});
     bool noteOff (int32_t noteId, int64_t delay);                                   // false: no such note
     bool noteExpression (int32_t noteId, int32_t expression, double value, int64_t delay);
     void panic();                                                                   // every note ends at once
@@ -72,6 +74,10 @@ public:
     // The notes that stopped sounding since this was last called. A note still there when the plugin stops counts too
     std::vector<NoteEnd> takeNoteEnds();
     int notesSounding() const { return (int) notes.size(); }
+    bool isSounding (int32_t noteId) { return findNote (noteId) != nullptr; }
+
+    // Another number each time the plugin starts: after loading, and when it was stopped. Notes and modulation are gone then
+    int64_t generation() const { return starts; }
 
     std::vector<Param> params() const;
     bool saveState (std::vector<char>& out) const;
@@ -95,12 +101,13 @@ private:
     };
 
     struct Queued { int64_t at; AnyEvent event; };
-    struct Note { int32_t id; int16_t key, channel; bool released; };
+    struct Note { int32_t id; int16_t key, channel; bool released; std::optional<int> voice; };
     struct Port { std::vector<std::vector<float>> data; std::vector<float*> pointers; };
 
     void push (const AnyEvent& e, int64_t delay);
     bool activate (std::string& error);
     void deactivate();
+    void dropQueuedNotes(); // those that have not started yet never do
     Note* findNote (int32_t id);
     void noteEnded (const clap_event_note_t& e, int64_t offset);
     void makePorts (bool isInput, std::vector<Port>& ports, std::vector<clap_audio_buffer_t>& buffers);
@@ -123,6 +130,7 @@ private:
     double rate = 48000.0;
     int64_t position = 0;
     int32_t nextNoteId = 0;
+    int64_t starts = 0;
 
     std::vector<Queued> queue;   // sorted by time
     std::vector<AnyEvent> block; // those of the block being processed

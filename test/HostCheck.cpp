@@ -1,5 +1,6 @@
 // Checks ClapHost with the example instrument, outside TouchDesigner: ClapHostCheck [Swarm.clap]
 #include "ClapHost.h"
+#include "Inputs.h"
 
 #include <windows.h>
 
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 
 namespace
 {
@@ -226,6 +228,150 @@ namespace
         check (host.takeNoteEnds().size() == 256, "and so have those of a plugin that is unloaded");
     }
 
+    // A table from its columns, as a CHOP would give it
+    struct Columns
+    {
+        std::map<std::string, std::vector<float>> channels;
+
+        Table table() const
+        {
+            Table t;
+
+            for (auto& [name, values] : channels)
+            {
+                t.names.push_back (name);
+                t.data.push_back (values.data());
+                t.samples = (int) values.size();
+            }
+
+            return t;
+        }
+    };
+
+    // Voices and modulation from tables, with no call for any one note
+    void checkInputs (const std::wstring& path)
+    {
+        std::string error;
+        ClapHost host;
+        host.load (path, 0, true, 48000.0, error);
+        set (host, "Release", 0.1);
+        VoiceInput voices;
+        ModulationInput modulation;
+        const double c = 261.63, g = 392.0;
+
+        auto cooks = [&] (const Columns& v, const Columns& m, int n)
+        {
+            std::vector<float> all;
+
+            for (int i = 0; i < n; ++i)
+            {
+                host.idle();
+                voices.apply (host, v.table());
+                modulation.apply (host, m.table(), 800);
+                const auto x = run (host, 1);
+                all.insert (all.end(), x.begin(), x.end());
+            }
+
+            return all;
+        };
+
+        const Columns none;
+        Columns v { { { "Id", { 7, 9 } }, { "Gate", { 1, 0 } }, { "Key", { 60, 60 } }, { "Velocity", { 0.8f, 0.8f } }, { "Pitch", { 0, 7 } } } };
+        cooks (v, none, 10);
+        check (host.notesSounding() == 1 && voices.problem().empty(), "a voice with its gate up has a note, the other has none", host.notesSounding());
+        v.channels["Gate"] = { 1, 1 };
+        cooks (v, none, 10);
+        auto x = cooks (v, none, 60);
+        check (host.notesSounding() == 2 && loudness (x, c) > 0.01 && loudness (x, g) > 0.01, "each is modulated by its own sample");
+
+        // The samples change places, the voices do not
+        v = { { { "Id", { 9, 7 } }, { "Gate", { 0, 1 } }, { "Key", { 60, 60 } }, { "Velocity", { 0.8f, 0.8f } }, { "Pitch", { 7, 0 } } } };
+        cooks (v, none, 20);
+        x = cooks (v, none, 60);
+        const auto over = host.takeNoteEnds();
+        check (over.size() == 1 && over[0].voice == 9 && host.notesSounding() == 1 && loudness (x, c) > 0.01 && loudness (x, g) < 0.001,
+               "a gate that falls ends that voice, and it says which", over.empty() ? NAN : (double) over[0].voice.value_or (-1));
+
+        // For every voice at once, with the knob where it was
+        Columns m { { { "Pitch", { 7 } } } };
+        cooks (v, m, 10);
+        x = cooks (v, m, 60);
+        check (loudness (x, g) > 0.01 && loudness (x, c) < 0.001 && value (host, "Pitch") == 0.0, "the modulation table moves them all, and no knob");
+        cooks (v, none, 10);
+        x = cooks (v, none, 60);
+        check (loudness (x, c) > 0.01 && loudness (x, g) < 0.001, "without its channel the sound is back");
+
+        // A channel of the voices that goes away
+        v.channels["Pitch"] = { 7, 7 };
+        cooks (v, none, 10);
+        v.channels.erase ("Pitch");
+        cooks (v, none, 10);
+        x = cooks (v, none, 60);
+        check (loudness (x, c) > 0.01 && loudness (x, g) < 0.001, "the same for one voice");
+
+        // Panic holds until the gate rises again
+        host.panic();
+        cooks (v, none, 5);
+        check (host.notesSounding() == 0, "after a panic, a gate that stays up plays nothing", host.notesSounding());
+        v.channels["Gate"] = { 0, 0 };
+        cooks (v, none, 1);
+        v.channels["Gate"] = { 0, 1 };
+        cooks (v, none, 1);
+        check (host.notesSounding() == 1, "until it has fallen and risen", host.notesSounding());
+
+        v.channels["Nothing"] = { 1, 1 };
+        v.channels["Attack"] = { 1, 1 };
+        cooks (v, none, 1);
+        check (! voices.problem().empty(), voices.problem().c_str());
+
+        // A voice whose sample goes, and an input with nothing on it
+        host.takeNoteEnds();
+        cooks (none, none, 30);
+        const auto gone = host.takeNoteEnds();
+        check (host.notesSounding() == 0 && gone.size() == 1 && gone[0].voice == 7, "a voice whose sample is gone is let go");
+
+        // No Id and no Gate: the sample's index, for as long as it is there
+        cooks ({ { { "Key", { 60, 64, 67 } } } }, none, 5);
+        check (host.notesSounding() == 3 && voices.problem().empty(), "three samples alone are three voices", host.notesSounding());
+
+        // Started anew, a gate that is up plays again
+        host.setSampleRate (44100.0, error);
+        cooks ({ { { "Key", { 60, 64, 67 } } } }, none, 5);
+        check (host.takeNoteEnds().size() == 3 && host.notesSounding() == 3, "they come back after another sample rate");
+        cooks (none, none, 60);
+        host.takeNoteEnds();
+
+        // What is still waiting on its delay does not play after that
+        host.noteOn (60, 0.8, 0, 4000);
+        host.setSampleRate (48000.0, error);
+        check (host.takeNoteEnds().size() == 1 && peakOf (run (host, 30)) < 1.0e-6f && host.takeNoteEnds().empty(), "another sample rate drops a note that was still to come");
+
+        // 240 voices with three parameters each, new every cook
+        Columns many { { { "Gate", std::vector<float> (240, 1.0f) }, { "Velocity", std::vector<float> (240, 0.1f) } } };
+        LARGE_INTEGER t0, t1, frequency;
+        QueryPerformanceFrequency (&frequency);
+        double ms = 0.0;
+
+        for (int cook = 0; cook < 120; ++cook)
+        {
+            for (auto* name : { "Pitch", "Pan", "Brightness" })
+            {
+                auto& y = many.channels[name];
+                y.resize (240);
+                for (int i = 0; i < 240; ++i) y[(size_t) i] = 0.3f * (float) std::sin (cook * 0.1 + i);
+            }
+
+            QueryPerformanceCounter (&t0);
+            voices.apply (host, many.table());
+            QueryPerformanceCounter (&t1);
+            ms += 1000.0 * (double) (t1.QuadPart - t0.QuadPart) / (double) frequency.QuadPart / 120.0;
+            run (host, 1);
+        }
+
+        std::printf ("      240 voices from a table, three parameters each: %.2f ms a cook\n", ms);
+        check (host.notesSounding() == 240, "240 voices from a table", host.notesSounding());
+    }
+
     int childSize (HWND w, int& width, int& height)
     {
         RECT r {};
@@ -396,6 +542,7 @@ int wmain (int argc, wchar_t** argv)
     }
 
     checkVoices (path);
+    checkInputs (path);
     checkWindow (host);
 
     check (host.setSampleRate (44100.0, error), "runs at another sample rate");
