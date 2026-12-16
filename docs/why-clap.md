@@ -4,7 +4,7 @@
 
 **In short:** CLAP lets every visual element have a sound of its own, steer it every frame, and know when it is over. MIDI allows the first two for about 15 notes at most, and the third not at all.
 
-![Particles bouncing off coloured pads, each with a voice of its own](demo.jpg)
+![Particles bouncing off coloured pads. The bright ones each have a voice of their own](demo.jpg)
 
 In this demo every lit particle plays a voice of one plugin. Where the particle is sets the voice's pan, its height the pitch, its speed the brightness. When the voice has faded, the particle goes. The particles go into the operator as channels, one sample for each, and no script steers them.
 

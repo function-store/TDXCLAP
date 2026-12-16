@@ -4,7 +4,7 @@
 
 **TDXCLAP** makes [TouchDesigner](https://derivative.ca/) such a host. It is a custom CHOP that loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python. A small instrument and a demo show what that is good for.
 
-![Particles bouncing off coloured pads, each with a voice of its own](docs/demo.jpg)
+![Particles bouncing off coloured pads. The bright ones each have a voice of their own](docs/demo.jpg)
 
 A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11).
 
@@ -44,11 +44,12 @@ This builds the operator and Swarm, and copies both into `demo/Plugins`.
 
 Open `SwarmDemo.toe` from the download, or `demo/SwarmDemo.toe` after building. It plays at once, through the default audio device. TouchDesigner asks whether to allow the plugin the first time.
 
-Particles fall on pads, one pad for each key. The first pad a particle hits gives it a note, and from then on the particle steers that note: across is its pan, its height above the place it hit its pitch, its speed its brightness. When Swarm says the note has ended, the particle goes.
+Particles fall on pads, one pad for each key. Some of them play: the first pad such a particle hits gives it a note and its light, and from then on the particle steers that note: across is its pan, its height above the place it hit its pitch, its speed its brightness. When Swarm says the note has ended, the particle goes. The others bounce in silence.
 
 | Try | What you see and hear |
 | --- | --- |
 | **Per Voice** off | All the particles steer the same knobs, by their average. This is what is lost without a voice for each |
+| **Notes** at 1 | Every particle plays, about 33 notes a second. It is as restless as it sounds |
 | **Open Swarm** | The same voices from the instrument's side: where each is on the sliders, while the knobs stay put |
 | **Filter LFO Depth** | The picture feeds back into itself, and streams outwards and draws in with Swarm's own LFO |
 | **Grains** at 0 | The gold sparks are voices Swarm plays by itself, each where it sounds: pan across, pitch up |

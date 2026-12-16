@@ -1,6 +1,7 @@
 // One step of the particle loop: bounce off the pads, and go when the sound is over.
 // Input 0: the particles, with Ended: how many notes have ended for this particle's id. Input 1: the pads (P, Radius, Key, Color).
-// uBounce: the part of the speed that is kept. uFloor: particles that met no pad go below this height. uStep: seconds in a frame.
+// uBounce: the part of the speed that is kept. uFloor: particles without a note go below this height. uStep: seconds in a frame.
+// uNotes: the part of the particles that play a note. The others bounce in silence.
 
 void main()
 {
@@ -41,16 +42,22 @@ void main()
 		v += (1.0 + uBounce) * speed * normal;
 		v.z *= 0.3; // so that they stay near the pads
 
-		if (!sounds) // the first pad is the one it sounds for
+		if (pad >= 0.0) // only the first pad it hits counts
+			continue;
+
+		pad = float(i);
+
+		if (fract(sin(dot(p.xz, vec2(12.9898, 78.233))) * 43758.5453) < uNotes)
 		{
 			sounds = true;
 			since = 0.0;
 			hitY = p.y;
 			impact = speed;
-			pad = float(i);
 			key = TDIn_Key(1, i);
 			colour = TDIn_Color(1, i);
 		}
+		else
+			colour.rgb = mix(colour.rgb, TDIn_Color(1, i).rgb, 0.5);
 	}
 
 	P[id] = p;
