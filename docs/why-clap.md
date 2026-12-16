@@ -1,6 +1,6 @@
 # Why CLAP in TouchDesigner
 
-[CLAP](https://cleveraudio.org/) is an open standard for audio plugins, under the MIT license. As far as we know, TouchDesigner hosts no CLAP plugins: build 2025.33070 loads plugins through the Audio VST CHOP only.
+[CLAP](https://cleveraudio.org/) (CLever Audio Plug-in) is a format for audio plugins, as VST3 is. Bitwig and u-he started it in 2022, and it is open, under the MIT license. As far as we know, TouchDesigner hosts no CLAP plugins: build 2025.33070 loads plugins through the Audio VST CHOP only.
 
 **In short:** CLAP lets every visual element have a sound of its own, steer it every frame, and know when it is over. MIDI allows the first two for about 15 notes at most, and the third not at all.
 
@@ -14,13 +14,13 @@ The rest is what the instrument tells of itself. The gold sparks are voices it p
 
 The Audio VST CHOP already has audio, the plugin's window, its parameters, its state, tempo and an aux input. Its notes go in and out as MIDI. This is what CLAP adds to that, the strongest first.
 
-| | With MIDI notes | With CLAP | Here |
+| What | With MIDI notes | With CLAP | Here |
 | --- | --- | --- | --- |
 | **A voice for each particle** | Controls belong to a channel. MPE has about 15 notes that can be told apart | Every note has an id, and its own pitch, pan, level and modulation, also when notes share a key | Works |
 | **The end of a sound** | A note-off says when the release starts, and nothing says when it is over | The plugin says when a note has gone silent, so a visual can live as long as its sound | Works |
 | **Modulation that leaves the knob alone** | Automation moves the knob, and the preset with it | TouchDesigner pushes a parameter away from its setting. Take the push away and the sound is back | Works, from a channel or from Python |
 | **Events of the plugin's own** | Only what fits in MIDI | The plugin says what happens inside it, in a form of its own: two voices coming into tune, or a table of every voice it plays by itself, with whatever qualities they have | Works, as a callback. Needs plugins that send them |
-| **Pages and presets** | | Parameter pages laid out by the plugin's maker, and a list of presets to search | Not built |
+| **Pages and presets** | Program changes, by number | Parameter pages laid out by the plugin's maker, and a list of presets to search | Not built |
 
 **To be fair to VST3**, going by [Steinberg's headers](https://github.com/steinbergmedia/vst3_pluginterfaces/tree/master/vst):
 
@@ -40,7 +40,7 @@ Those last two are the case for CLAP, and the demo is built on them.
 
 In TouchDesigner 2025.33070 on one Windows machine, with the prototype in this repository and [Swarm](swarm.md), its example instrument. The demo was measured with its audio device off.
 
-| | |
+| Case | Result |
 | --- | --- |
 | About 240 voices in the demo, each steered every frame through the Voices input, and 120 grains of the instrument's own | 60 fps, no late frame in 8 seconds. The operator takes 3.2 ms a frame, the sound and the callbacks included |
 | About 65 voices in the demo, and 60 grains | 1 ms a frame. Unpacking the grains takes 0.04 ms more |

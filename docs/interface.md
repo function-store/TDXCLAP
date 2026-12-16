@@ -14,15 +14,15 @@ The operator's type is `ClaphostCHOP`, its label **CLAP Host**.
 
 ## Parameters
 
-| Label | Name | Default | |
+| Label | Name | Default | What it does |
 | --- | --- | --- | --- |
-| File | `File` | | The `.clap` file to load |
+| File | `File` | none | The `.clap` file to load |
 | Plugin | `Plugin` | 0 | Which plugin, where one file holds several. 0 is the first |
 | Sample Rate | `Rate` | 48000 | Samples per second the plugin runs at, 8000 at least. Match the Audio Device Out CHOP |
 | Shadow Copy | `Shadowcopy` | On | On: loads a copy from the temp folder, so a new build can replace the file while it is in use. Off: loads the file itself |
 | Reload Plugin | `Reload` | pulse | Loads the file again and gives the plugin its state back |
 | Display Plugin GUI | `Displaygui` | pulse | Opens the plugin's own window, or brings it to the front |
-| Callbacks DAT | `callbacks` | | The DAT with the [callbacks](#callbacks). TouchDesigner adds this one, in lower case |
+| Callbacks DAT | `callbacks` | none | The DAT with the [callbacks](#callbacks). TouchDesigner adds this one, in lower case |
 
 They take effect when the operator next cooks.
 
@@ -40,14 +40,14 @@ Audio for the plugin. Channels go to the plugin's inputs in order; those that ar
 
 **One sample for each voice**, such as a POP to CHOP gives for particles. The operator plays and ends the notes itself, so this needs no Python.
 
-| Channel | Without it | |
+| Channel | Without it | What it is |
 | --- | --- | --- |
 | `Id` | the sample's number | Which voice this is. Has to stay the same while the voice lives. The order of the samples does not matter |
 | `Gate` | 1 | Above 0 the note is held. Back at 0 it is let go |
 | `Key` | 60 | 0 to 127. Read when the note starts |
 | `Velocity` | 1 | 0 to 1. Read when the note starts |
 | `Channel` | 0 | 0 to 15. Read when the note starts |
-| a parameter's name, such as `Pan` | | Modulation of that parameter for this voice alone, in the parameter's own units. Also while the voice is fading |
+| a parameter's name, such as `Pan` | no modulation | Modulation of that parameter for this voice alone, in the parameter's own units. Also while the voice is fading |
 
 - A voice whose sample is gone is let go.
 - Values are read once a cook, and modulation is sent only where it has changed.
@@ -69,7 +69,7 @@ Names in the signatures can be given as keywords, except in `loadState`. Each me
 
 ### Notes
 
-| Method | Gives | |
+| Method | Gives | Notes |
 | --- | --- | --- |
 | `noteOn(key, velocity=1.0, channel=0, delay=0.0)` | the note's id, an `int` | `key` 0 to 127, `channel` 0 to 15, otherwise `ValueError`. `velocity` 0 to 1, not checked |
 | `noteOff(noteId, delay=0.0)` | `True`, or `False` if no such note is held | Starts the release |
@@ -90,7 +90,7 @@ Swarm follows volume, pan and tuning.
 
 ### Parameters and modulation
 
-| Method | Gives | |
+| Method | Gives | Notes |
 | --- | --- | --- |
 | `params()` | a list, one `dict` for each parameter | See below |
 | `setParam(name, value, delay=0.0)` | `None` | Moves the parameter, knob and all. In its own range, not 0 to 1 |
@@ -100,7 +100,7 @@ Parameters go by name, and the first of that name is taken. A name the plugin do
 
 `params()` gives for each:
 
-| Key | |
+| Key | What it is |
 | --- | --- |
 | `id`, `name`, `module` | CLAP's id, the name, and the group it belongs to |
 | `min`, `max`, `default` | its range and where it starts |
@@ -111,10 +111,10 @@ Parameters go by name, and the first of that name is taken. A name the plugin do
 
 ### State
 
-| Method | Gives | |
+| Method | Gives | Notes |
 | --- | --- | --- |
 | `saveState()` | `bytes` | Everything the plugin keeps. `RuntimeError` if it keeps nothing |
-| `loadState(state)` | `True`, or `False` if the plugin would not take it | |
+| `loadState(state)` | `True`, or `False` if the plugin would not take it | Gives the plugin back what `saveState()` kept |
 
 A project does not bring the state back by itself ([why](design.md#what-the-prototype-showed-2026-12-16)). Keep it in a COMP's storage:
 
@@ -159,7 +159,7 @@ What they return is not used. An error in one goes to the textport, and the oper
 
 **When:** a note has stopped sounding, its release included. Once for each note.
 
-| Argument | |
+| Argument | What it is |
 | --- | --- |
 | `op` | the CLAP Host CHOP |
 | `noteId` | the note's id, as `noteOn` gives it |
@@ -176,7 +176,7 @@ What they return is not used. An error in one goes to the textport, and the oper
 
 **When:** the plugin has sent an event of its own, of a kind CLAP does not have. It is for things that happen, and for tables, such as one row for each voice. A single value that is always moving is better as a read-only parameter, which comes out as a [channel](#read-only-parameters).
 
-| Argument | |
+| Argument | What it is |
 | --- | --- |
 | `space` | the name of the kind of events, such as `'com.example.plugin'`. The plugin asks the host for it (`clap.event-registry`) |
 | `type` | the event's number in that space |
@@ -212,7 +212,7 @@ Where a plugin sends one in every block, keep only `data` in the callback and un
 
 ## Info CHOP
 
-| Channel | |
+| Channel | What it says |
 | --- | --- |
 | `loaded` | 1 with a plugin loaded |
 | `on_main_thread` | 1 once the operator has found that it cooks on the thread TouchDesigner's window is served on, which CLAP needs |

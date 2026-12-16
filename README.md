@@ -1,12 +1,14 @@
 # TDXCLAP
 
-A CLAP host for TouchDesigner, as a custom CHOP, with a small instrument and a demo that show what it is for. It loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python.
+**[CLAP](https://cleveraudio.org/)** (CLever Audio Plug-in) is a format for audio plugins, that is synths and effects, as VST3 and Audio Unit are. Bitwig and u-he started it in 2022. It is open, under the MIT license, so anyone may make plugins and hosts for it without fees or an agreement. A plugin is a `.clap` file, and a program that loads one is a **host**, such as Bitwig Studio or REAPER. What sets it apart is how closely a host can work with each single note.
+
+**TDXCLAP** makes TouchDesigner such a host. It is a custom CHOP that loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python. A small instrument and a demo show what that is good for.
 
 ![Particles bouncing off coloured pads, each with a voice of its own](docs/demo.jpg)
 
 A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11). It has no transport or parameter page yet, and there is no ready-made download: you build it, as below.
 
-| | |
+| Page | What is in it |
 | --- | --- |
 | [docs/why-clap.md](docs/why-clap.md) | what CLAP would bring to TouchDesigner, on one page |
 | [docs/interface.md](docs/interface.md) | the operator's parameters, inputs, Python methods and callbacks |
@@ -40,7 +42,7 @@ Open `demo/SwarmDemo.toe` after building. It plays at once, through the default 
 
 Particles fall on pads, one pad for each key. The first pad a particle hits gives it a note, and from then on the particle steers that note: across is its pan, its height above the place it hit its pitch, its speed its brightness. When Swarm says the note has ended, the particle goes.
 
-| Try | |
+| Try | What you see and hear |
 | --- | --- |
 | **Per Voice** off | All the particles steer the same knobs, by their average. This is what is lost without a voice for each |
 | **Open Swarm** | The same voices from the instrument's side: where each is on the sliders, while the knobs stay put |
@@ -51,7 +53,7 @@ A line joins two particles whose voices have just come into tune.
 
 Inside `SwarmDemo` are three parts, wired together:
 
-| | |
+| Part | What it does |
 | --- | --- |
 | **Particles** | The pads and the particle loop, in POPs. Lets a particle go when its note has ended |
 | **Sound** | **Where CLAP is.** Attributes named after Swarm's parameters go through a POP to CHOP into Voices. With Per Voice off, their average goes into Modulation instead. Out come the LFO, the pairs of voices in tune, and the grains |
@@ -67,7 +69,7 @@ Put down a **CLAP Host** CHOP, set **File** to the `.clap`, and wire it to an Au
 
 **From channels**, without a script:
 
-| Input | |
+| Input | What goes in |
 | --- | --- |
 | Audio | for the plugin to work on |
 | Voices | one sample for each voice: `Id`, `Gate`, `Key`, `Velocity`, and channels named after parameters, such as `Pan`, for that voice alone |
@@ -126,7 +128,7 @@ The rest is in **[docs/interface.md](docs/interface.md)**.
 
 ## Files
 
-| | |
+| File | What it is |
 | --- | --- |
 | `src/ClapHost` | the host. Knows nothing of TouchDesigner |
 | `src/Inputs` | turns the Voices and Modulation tables into notes and modulation. Knows nothing of TouchDesigner either |

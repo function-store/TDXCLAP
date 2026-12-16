@@ -11,20 +11,20 @@ Each voice is a saw through a low-pass filter.
 
 ## Parameters
 
-| Name | Range | Default | |
+| Name | Range | Default | Notes |
 | --- | --- | --- | --- |
-| `Pitch` | -24 to 24 semitones | 0 | |
-| `Pan` | -1 to 1 | 0 | |
+| `Pitch` | -24 to 24 semitones | 0 | Added to the note's key |
+| `Pan` | -1 to 1 | 0 | Left to right |
 | `Brightness` | 0 to 1 | 0.45 | The filter, over 7.5 octaves |
-| `Level` | 0 to 1 | 0.7 | |
-| `Attack` | 0.001 to 2 s | 0.005 | |
+| `Level` | 0 to 1 | 0.7 | How loud each voice is |
+| `Attack` | 0.001 to 2 s | 0.005 | Until the note is at its full level |
 | `Release` | 0.01 to 8 s | 0.4 | Until the note is 60 dB down. Then it has ended |
 | `Filter LFO Rate` | 0.05 to 8 Hz | 0.4 | One LFO for every voice |
 | `Filter LFO Depth` | 0 to 4 octaves | 0 | How far it moves the filter, each way |
 | `Grains` | 0 to 20 a second | 0 | Short grains each voice scatters, on its note or a fifth or octave above, two octaves at most |
 | `Grain Size` | 0.02 to 2 s | 0.35 | How long each lasts |
 | `Grain Spread` | 0 to 1 | 0.5 | How far grains land from their note's pan, and drift |
-| `Filter LFO` | -4 to 4 octaves | | Read-only: how far the LFO has moved the filter. `param_filter_lfo` in the Info CHOP |
+| `Filter LFO` | -4 to 4 octaves | none | Read-only: how far the LFO has moved the filter. `param_filter_lfo` in the Info CHOP |
 
 The first four can be modulated, for all voices or for one.
 
@@ -40,7 +40,7 @@ Two voices have bent into a unison, a fifth or an octave, and stayed there for a
 lower, higher, interval, strength = struct.unpack('<iiff', data)
 ```
 
-| | |
+| Field | What it is |
 | --- | --- |
 | `lower`, `higher` | the notes' ids. `voiceOf()` gives the `Id` each has in the Voices input |
 | `interval` | 0, 7 or 12 semitones |
@@ -57,7 +57,7 @@ rows = np.frombuffer(data, ROW)
 
 One row for each grain, 128 at most.
 
-| | |
+| Column | What it is |
 | --- | --- |
 | `Id` | the grain's own, not used again |
 | `Pitch` | a MIDI key, with its fraction |
