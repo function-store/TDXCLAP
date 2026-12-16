@@ -1,10 +1,12 @@
 # Hosting CLAP in TouchDesigner
 
-What a CLAP host in TouchDesigner should do, how this one is built, what trying it showed, and why it would be worth having in TouchDesigner itself. Its example instrument, Swarm (`example/Swarm.cpp`), is what the tests run on.
+What a CLAP host in TouchDesigner should do, how this one is built, and what trying it showed. Why it would be worth having is in [why-clap.md](why-clap.md), and what the operator offers today in [interface.md](interface.md). Its example instrument, Swarm (`example/Swarm.cpp`), is what the tests run on.
 
 As far as we know, TouchDesigner hosts no CLAP plugins. Build 2025.33070 loads plugins through the Audio VST CHOP only.
 
 ## How TouchDesigner should host CLAP
+
+**This section is a proposal.** Only part of it is built: see [interface.md](interface.md). What both have goes by the same names.
 
 Below is what a good host would do, whoever builds it: Derivative, as an Audio CLAP CHOP or a CLAP mode of the Audio VST CHOP, or us, as a custom operator. A custom operator has to do a few of these things differently; the section after this one says which.
 
@@ -38,14 +40,14 @@ All three of these feed one event list, sorted by time:
 1. **Python**:
    ```python
    c = op('audioclap1')
-   nid = c.noteOn(key=60, velocity=0.8, time=absTime.seconds + 0.004)  # returns a note_id
-   c.noteExpression(nid, 'pan', -0.5)
-   c.noteExpression(nid, 'tuning', 7.0)
-   c.noteExpression(nid, 'volume', 0.6)
-   c.paramMod('position', 0.2, noteId=nid)
-   c.noteOff(nid, time=...)
+   n = c.noteOn(60, velocity=0.8, delay=0.004)  # gives the note's id
+   c.noteExpression(n, 'pan', 0.25)  # 0 left, 1 right
+   c.noteExpression(n, 'tuning', 7.0)
+   c.noteExpression(n, 'volume', 0.6)
+   c.paramMod('Position', 0.2, noteId=n)
+   c.noteOff(n, delay=0.25)
    ```
-   `time` lets the host put the event on the right sample. Without it, the event goes at the start of the next block.
+   `delay`, in seconds from the start of the next cook's audio, puts the event on the right sample. Without it, the event goes at the start.
 2. **A notes DAT input**, one row per event: `time`, `type` (on, off, choke, expression, mod), `note_id`, `key`, `channel`, `velocity`, `param`, `value`. Good for sequences built in a table.
 3. **A modulation CHOP input**: each channel named after a parameter id is sent as `CLAP_EVENT_PARAM_MOD` whenever it changes, at the sample where it changed. It is modulation, so the plugin's knob stays where it was.
 
@@ -55,9 +57,9 @@ All three of these feed one event list, sorted by time:
 
 - A **callbacks DAT** with one function per kind:
   ```python
-  def onNoteEnd(clapOp, noteId, key, channel, time): ...
-  def onParamValue(clapOp, paramId, value, time): ...  # the plugin's own UI moved a knob
-  def onCustomEvent(clapOp, space, type, data, time): ...
+  def onNoteEnd(op, noteId, key, channel, seconds): ...  # this one is built
+  def onParamValue(op, paramId, value, seconds): ...  # the plugin's own UI moved a knob
+  def onCustomEvent(op, space, type, data, seconds): ...
   ```
 - An optional **events DAT output** with the same rows, for those who prefer a table.
 - **`clap.event-registry`**: the host answers `query("com.example.voices")` with a space id. Events in that space go to `onCustomEvent` as raw bytes plus a struct layout the plugin can describe, or simply as bytes for Python to unpack.
@@ -93,7 +95,7 @@ The operator in this repository hosts CLAP plugins in TouchDesigner 2025.33070, 
 - **Two hosts play at once**, and one can be deleted while it plays (tried with a JUCE plugin).
 - **TouchDesigner does not give saved state back.** `saveData()` is called and its bytes are in the `.toe` and the `.tox`, but `loadData()` gets no entries (`getKeyCount()` is 0). It is the same in 2025.33230 and for a copied operator, and plain text fares no better than bytes. It looks like a TouchDesigner bug; we have not tried it with Derivative's own sample. Keeping the bytes in a COMP's storage works, through `saveState()` and `loadState()`.
 - **While a project opens, TouchDesigner shows a window that belongs to another thread.** A host that takes any window of the process for the main one decides it is on the wrong thread. Ours looks only among the windows of the thread it cooks on, and goes on looking until there is one.
-- **`mainWindowHandle` stays 0 in an operator that opens with its project**, not only for the first cooks: it was still 0 after 15 seconds. The host has to look the window up itself (`EnumWindows`).
+- **`mainWindowHandle` stays 0 in an operator that opens with its project**, not only for the first cooks: it was still 0 after 15 seconds. The host has to look the window up itself (`EnumThreadWindows`).
 
 Plugins made with JUCE load too, and one was heard through an audio device.
 
@@ -152,22 +154,6 @@ On macOS the order is the same, with an `NSView` and the `cocoa` API.
 2. **The keyboard.** TouchDesigner's shortcuts may take keys meant for the plugin's text fields.
 
 Derivative's headers may only be used with TouchDesigner, and have to keep their license notice if we share them.
-
-## The case for Derivative
-
-The Audio VST CHOP (2025.33070) already has audio, the plugin's window, its parameters, read-only ones as outputs, its state, tempo and an aux input. Its notes go in and out as MIDI. So what CLAP adds is this, the strongest first:
-
-1. **A voice of its own for every particle.** Notes have ids, and each can have its own pan, pitch and level, and its own modulation of any parameter the plugin allows it for. MPE, the MIDI way, has about 15 notes that can be told apart.
-2. **The end of a voice.** The plugin says when a note it was given has stopped sounding, its tail included (`CLAP_EVENT_NOTE_END`). A particle can live as long as its sound.
-3. **Modulation that leaves the knob alone.** A channel moves a parameter away from where it is set (`CLAP_EVENT_PARAM_MOD`). The preset stays as it was, and taking the channel away gives the sound back.
-4. **Events of the plugin's own.** Structured data, such as every voice with its position and pitch, straight into a DAT or a POP. It takes plugins that send it, so it comes second in a demonstration.
-5. **Pages and presets.** `clap.remote-controls` gives parameter pages chosen by the plugin's maker, and preset discovery a list to search.
-
-VST3 has note expressions too, so part of the first could be had without CLAP. The second, the third and modulation for one voice are more CLAP's own.
-
-**The demonstration** is `demo/SwarmDemo.toe`: particles fall on pads, and the first hit gives each a voice. Where it is sets the pan, how high it bounces the pitch, how fast it goes the brightness, and it goes when its note ends. With Per Voice off they all share the same modulation, which stands in for MIDI; the same scene through the Audio VST CHOP itself is still to be made. It kept 60 fps with about 70 voices and with about 240, each steered every frame, and of 328 particles followed, 327 went one frame after their note had ended. The end of the other was not seen, perhaps because it came as the count began. Swarm was made for this: one C++ file, nothing to install, and its window shows the voices moving while the knobs stay put. A plugin by someone else should be in it too, so that it is not a case for an instrument of ours alone: Surge XT is free and open source and should take all of this in, which is still to be checked.
-
-**Worth reporting on their own**, CLAP or not: `loadData()` gets nothing, and `mainWindowHandle` stays 0 (above). And of the Audio VST CHOP: it does not load a VST3 that comes as a folder, and a reload keeps running the old DLL.
 
 ## Order of work
 

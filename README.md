@@ -1,8 +1,22 @@
 # TDXCLAP
 
-A CLAP host for TouchDesigner, as a custom CHOP, with a small instrument that shows what it is for. A prototype. It loads a `.clap`, gives its audio out as channels, and takes notes, parameters and modulation from Python. The design, what testing it showed, and the case for CLAP in TouchDesigner itself are in [docs/design.md](docs/design.md).
+A CLAP host for TouchDesigner, as a custom CHOP, with a small instrument that shows what it is for. A prototype. It loads a `.clap`, gives its audio out as channels, and takes notes, parameters and modulation from Python.
 
 For TouchDesigner 2025 (built against 2025.33070, Python 3.11), on Windows. It has no custom events, transport or parameter page yet.
+
+| | |
+| --- | --- |
+| [docs/why-clap.md](docs/why-clap.md) | what CLAP would bring to TouchDesigner, on one page |
+| [docs/interface.md](docs/interface.md) | the operator's parameters, Python methods and callbacks |
+| [docs/design.md](docs/design.md) | how a host should work, how this one is built and what testing it showed |
+
+## Why CLAP
+
+- **A voice for every particle.** Each note has an id, and its own pitch, pan, level and modulation.
+- **The end of a sound is known.** The plugin says when a note has gone silent, so a visual can live as long as its sound.
+- **Modulation leaves the knob alone.** TouchDesigner pushes a parameter, and the preset stays as it was.
+
+MIDI has the first for about 15 notes (MPE), and the other two not at all. [More, with what we measured and what is still to be shown](docs/why-clap.md).
 
 ## Build
 
@@ -43,7 +57,7 @@ def onNoteEnd(op, noteId, key, channel, seconds):
 	return
 ```
 
-An Info CHOP on the operator shows its threads, blocks, level and time per cook.
+Every parameter, method, callback and Info CHOP channel, and how long a note's id is good, is in **[docs/interface.md](docs/interface.md)**.
 
 ## Swarm, the example
 
@@ -74,6 +88,22 @@ Particles fall on pads, one pad for each key. The first pad a particle hits give
 
 The particles are POPs: a Particle POP with its feedback loop, gravity from a Force Radial POP, and a Lookup Channel POP that brings the end of a note back to its particle. Only the bounce is a GLSL POP, since as a Math Mix it would need dozens of entries.
 
+## Resources
+
+**CLAP**
+
+- [cleveraudio.org](https://cleveraudio.org/), the project's site
+- [free-audio/clap](https://github.com/free-audio/clap), the standard. The headers are its documentation, and are in `third_party/clap` too. Start with [events.h](https://github.com/free-audio/clap/blob/main/include/clap/events.h) for notes, expressions and modulation, and [ext/params.h](https://github.com/free-audio/clap/blob/main/include/clap/ext/params.h) for parameters
+- [clap-helpers](https://github.com/free-audio/clap-helpers), C++ helpers for writing plugins and hosts
+- [clap-host](https://github.com/free-audio/clap-host), the reference host
+- [clap-validator](https://github.com/free-audio/clap-validator), which tests plugins. Swarm has not been through it yet
+
+**TouchDesigner**
+
+- [Custom Operators](https://docs.derivative.ca/Custom_Operators) and [Write a CPlusPlus CHOP](https://docs.derivative.ca/Write_a_CPlusPlus_CHOP)
+- [Audio VST CHOP](https://docs.derivative.ca/Audio_VST_CHOP), how TouchDesigner hosts plugins today
+- Derivative's C++ samples, in `Samples/CPlusPlus` of an installed TouchDesigner
+
 ## Files
 
 | | |
@@ -86,3 +116,7 @@ The particles are POPs: a Particle POP with its feedback loop, gravity from a Fo
 | `test/HostCheck.cpp` | checks the host on Swarm without TouchDesigner: `ClapHostCheck.exe`. Its window opens and closes by itself, and is pictured in `window.bmp` |
 | `test/make_probe.py`, `test/probe.py` | makes `build/probe/ClapProbe.toe`, which tests the operator when opened, saves `ClapProbeSaved.toe` and quits. Open that one next to test reopening. Each writes a `.json` and a `.wav` beside itself |
 | `third_party/clap` | CLAP's headers (1.2.10, MIT), from [free-audio/clap](https://github.com/free-audio/clap) |
+
+## License
+
+[MIT](LICENSE), and so are CLAP's headers ([their license](third_party/clap/LICENSE)). The build also uses Derivative's C++ headers from an installed TouchDesigner. They are not in this repository, and by their own terms are only for use with TouchDesigner, by those who hold a license for it.

@@ -1,0 +1,168 @@
+# The CLAP Host CHOP: interface
+
+Everything the operator takes and gives, as it works now (version 0.1). What a host inside TouchDesigner could offer beyond this is in [design.md](design.md), and why it would be worth having in [why-clap.md](why-clap.md).
+
+- [Parameters](#parameters)
+- [Input and output](#input-and-output)
+- [Python methods](#python-methods)
+- [Callbacks](#callbacks)
+- [Rules](#rules)
+- [Info CHOP](#info-chop)
+- [Not there yet](#not-there-yet)
+
+The operator's type is `claphostCHOP`, its label **CLAP Host**.
+
+## Parameters
+
+| Label | Name | Default | |
+| --- | --- | --- | --- |
+| File | `File` | | The `.clap` file to load |
+| Plugin | `Plugin` | 0 | Which plugin, where one file holds several. 0 is the first |
+| Sample Rate | `Rate` | 48000 | Samples per second the plugin runs at, 8000 at least. Match the Audio Device Out CHOP |
+| Shadow Copy | `Shadowcopy` | On | On: loads a copy from the temp folder, so a new build can replace the file while it is in use. Off: loads the file itself |
+| Reload Plugin | `Reload` | pulse | Loads the file again and gives the plugin its state back |
+| Display Plugin GUI | `Displaygui` | pulse | Opens the plugin's own window, or brings it to the front |
+| Callbacks DAT | `callbacks` | | The DAT with the [callbacks](#callbacks). TouchDesigner adds this one, in lower case |
+
+They take effect when the operator next cooks.
+
+## Input and output
+
+**Output:** one channel for each of the plugin's audio outputs, `chan1`, `chan2` and so on, time-sliced at Sample Rate. With no plugin loaded, two silent channels.
+
+**Input 1, optional:** audio for the plugin. Channels go to the plugin's inputs in order; those that are missing are silent, those left over are not used. The input has to run at Sample Rate, otherwise it is not heard and the operator shows a warning.
+
+## Python methods
+
+Names in the signatures can be given as keywords, except in `loadState`. Each method raises `RuntimeError` when no plugin is loaded.
+
+**`delay`** is in seconds, from the start of the next cook's audio, and is kept to the sample. Less than 0 counts as 0.
+
+### Notes
+
+| Method | Gives | |
+| --- | --- | --- |
+| `noteOn(key, velocity=1.0, channel=0, delay=0.0)` | the note's id, an `int` | `key` 0 to 127, `channel` 0 to 15, otherwise `ValueError`. `velocity` 0 to 1, not checked |
+| `noteOff(noteId, delay=0.0)` | `True`, or `False` if no such note is held | Starts the release |
+| `noteExpression(noteId, expression, value, delay=0.0)` | `True`, or `False` if the note has ended | See below. Another name is a `ValueError` |
+| `panic()` | `None` | Ends every note at once, without its release. Notes still to come are dropped |
+
+The expressions and their ranges are CLAP's. The operator does not check them, and it is up to the plugin which ones it follows.
+
+| `expression` | Range |
+| --- | --- |
+| `'volume'` | above 0, to 4. A factor: 1 is as it was, 2 is 6 dB more |
+| `'pan'` | 0 left, 0.5 centre, 1 right |
+| `'tuning'` | -120 to 120 semitones |
+| `'vibrato'`, `'expression'`, `'brightness'`, `'pressure'` | 0 to 1 |
+
+Swarm follows volume, pan and tuning.
+
+### Parameters and modulation
+
+| Method | Gives | |
+| --- | --- | --- |
+| `params()` | a list, one `dict` for each parameter | See below |
+| `setParam(name, value, delay=0.0)` | `None` | Moves the parameter, knob and all. In its own range, not 0 to 1 |
+| `paramMod(name, amount, noteId=None, delay=0.0)` | `True`, or `False` if the note has ended | Adds `amount` to the parameter and leaves the parameter where it is. 0 takes it away. With a `noteId` it is for that note alone |
+
+Parameters go by name, and the first of that name is taken. A name the plugin does not have is a `KeyError`. `paramMod` raises `ValueError` where the plugin does not allow it.
+
+`params()` gives for each:
+
+| Key | |
+| --- | --- |
+| `id`, `name`, `module` | CLAP's id, the name, and the group it belongs to |
+| `min`, `max`, `default` | its range and where it starts |
+| `value` | where it is. Modulation is not in it |
+| `modulatable` | can `paramMod` move it? |
+| `perNote` | can `paramMod` move it for one note? |
+
+### State
+
+| Method | Gives | |
+| --- | --- | --- |
+| `saveState()` | `bytes` | Everything the plugin keeps. `RuntimeError` if it keeps nothing |
+| `loadState(state)` | `True`, or `False` if the plugin would not take it | |
+
+A project does not bring the state back by itself ([why](design.md#what-the-prototype-showed-2026-12-16)). Keep it in a COMP's storage:
+
+```python
+comp.store('clap', op('claphost1').saveState())     # before the project is saved
+op('claphost1').loadState(comp.fetch('clap'))       # once the plugin has loaded
+```
+
+## Callbacks
+
+There is one. Put it in the Callbacks DAT:
+
+```python
+def onNoteEnd(op, noteId, key, channel, seconds):
+	return
+```
+
+**When:** a note has stopped sounding, its release included. Once for each note.
+
+| Argument | |
+| --- | --- |
+| `op` | the CLAP Host CHOP |
+| `noteId` | what `noteOn` gave |
+| `key`, `channel` | the note's, as given to `noteOn` |
+| `seconds` | where in this cook's audio it ended, from the start of it |
+
+- It is called at the end of the cook, after the audio has been made. What it returns is not used.
+- It may play new notes. They start with the next cook.
+- It is also called for notes cut off by `panic()`, a reload, another file or another sample rate. `seconds` is then 0.
+- An error in it goes to the textport, and the operator carries on.
+- It depends on the plugin saying when a note ends (`CLAP_EVENT_NOTE_END`). One that never does gives no callback for a note that fades out by itself.
+
+## Rules
+
+**When a plugin is there.** It loads in the operator's first cook, and the operator cooks only when something asks for its output. Until then the methods raise `RuntimeError`. In a project that has just opened this can take some frames, so try again rather than once at the start.
+
+**How long a note id is good.** From `noteOn` until `onNoteEnd`, so through the release as well: `paramMod` and `noteExpression` still reach a note that is fading. After that they give `False`, which is harmless. An id is not used again while the operator exists, also not after a reload.
+
+**Order.** Calls for the same moment reach the plugin in the order they were made. So a `noteExpression` right after its `noteOn`, with the same `delay`, shapes the note from its first sample.
+
+**When a call is heard.** With the next cook. A call made earlier in a frame than the operator cooks is heard in that frame, a later one in the next.
+
+**Modulation stays** until it is changed. For one note, it goes with the note.
+
+**Reload Plugin**, another File, Plugin or Shadow Copy:
+
+- every note ends, and what was still to come is dropped
+- modulation is gone
+- the state is kept, if it is the same plugin as before
+- an open window comes back
+
+**Another Sample Rate** ends every note, but the plugin stays loaded and its parameters stay where they are. One flaw: a note that was still waiting on its `delay` is reported as ended and then plays all the same. Call `panic()` first.
+
+**Many notes.** Up to 1024 notes that were let go are followed. Beyond that the oldest is forgotten without a callback. This is for plugins that never report the end of a note.
+
+## Info CHOP
+
+| Channel | |
+| --- | --- |
+| `loaded` | 1 with a plugin loaded |
+| `on_main_thread` | 1 once the operator has found that it cooks on the thread TouchDesigner's window is served on, which CLAP needs |
+| `cooks_before_window` | cooks it waited for that window |
+| `blocks`, `samples` | given to the plugin since it loaded. A block is 512 samples at most |
+| `slice_samples` | samples in the last cook |
+| `peak` | the loudest sample in the last cook |
+| `milliseconds` | what the last cook took, without the callbacks |
+| `latency` | the plugin's own, in samples. Not made up for |
+| `notes_sounding` | notes not ended yet, with those still waiting on their `delay` |
+| `note_ends` | note ends the plugin has sent since it loaded |
+| `notes_out`, `params_out` | notes and parameter changes the plugin has sent. Only counted so far |
+| `state_restored` | 1 if the plugin took its state back when it last loaded |
+| `window_open` | 1 while the plugin's window is open |
+| `state_entries` | for finding the fault in TouchDesigner: what it handed back from the project. -1: it did not ask |
+| `window_handle_given` | the same: 1 if TouchDesigner told the operator its window |
+
+## Not there yet
+
+- the plugin's parameters as TouchDesigner parameters, or channels that modulate them
+- a callback when a knob is turned in the plugin's window, or for notes it sends
+- custom events, and tempo and transport
+- a menu of the plugins in a file
+- keeping the state in the project by itself
