@@ -4,7 +4,9 @@
 
 **TDXCLAP** makes [TouchDesigner](https://derivative.ca/) such a host. It is a custom CHOP that loads a `.clap`, gives its audio out as channels, and takes notes and modulation from channels or from Python. A small instrument and a demo show what that is good for.
 
-![Particles bouncing off coloured pads. The bright ones each have a voice of their own](docs/demo.jpg)
+[![Particles bouncing off coloured pads. The bright ones each have a voice of their own](docs/demo.jpg)](https://youtu.be/OHksH_I2h_Q)
+
+[Watch the demo with sound](https://youtu.be/OHksH_I2h_Q) (10 seconds, on YouTube)
 
 A prototype, for TouchDesigner 2025 on Windows (built against 2025.33070, Python 3.11).
 
